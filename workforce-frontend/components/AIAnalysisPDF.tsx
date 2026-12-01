@@ -310,6 +310,24 @@ function SectionHeading({ children }: { children: string }) {
 
 const activityLabel = (value: string) => (value ? value.replace(/_/g, " ") : "unknown");
 
+/**
+ * Sign-in and sign-out clock times are deliberately absent from the report. The
+ * attendance band says when the worker started relative to the schedule without
+ * printing a time or a count of minutes.
+ */
+const signInLabel = (status: string) => {
+  switch (String(status)) {
+    case "absent":
+      return "No sign-in recorded";
+    case "late":
+      return "After the scheduled start";
+    case "very_late":
+      return "Well after the scheduled start";
+    default:
+      return "At the scheduled start";
+  }
+};
+
 export function AIAnalysisPDF({ data }: { data: AnalysisPdfData }) {
   const { analysis } = data;
   const narrative = analysis.narrative;
@@ -333,7 +351,7 @@ export function AIAnalysisPDF({ data }: { data: AnalysisPdfData }) {
     ["Time utilisation", derived ? `${derived.timeUtilisationPercent}%` : `${m.scheduledMinutes ? Math.round((m.workedMinutes / m.scheduledMinutes) * 100) : 0}%`],
     ["Break share of schedule", derived ? `${derived.breakSharePercent}%` : `${m.breakMinutes}m`],
     ["Overtime", formatMinutes(m.overtimeMinutes)],
-    ["Lateness", `${m.lateMinutes} min`],
+    ["Sign-in", signInLabel(m.attendanceStatus)],
     ["Tracked minutes", derived ? `${derived.trackedMinutes}` : `${m.monitoring.mouseSampleCount}`],
     ["Active minutes", derived ? `${derived.activeMinutes}` : "—"],
     ["Active vs worked time", derived ? `${derived.activeToWorkedPercent}%` : "—"],

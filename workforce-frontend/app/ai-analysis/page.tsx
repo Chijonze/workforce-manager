@@ -874,7 +874,7 @@ export default function AiAnalysisPage() {
                       <Clock3 size={20} />
                       <div>
                         <h2>Shift timeline</h2>
-                        <p className="panel-subtitle">How the shift unfolded, from clock-in to reports</p>
+                        <p className="panel-subtitle">How the shift unfolded, from the start of the shift onwards</p>
                       </div>
                     </div>
                   </div>

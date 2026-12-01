@@ -14,6 +14,16 @@ import type {
   ShiftReportPayload,
 } from "./analysis.types";
 import type { IAnalysisRecommendation, IAnalysisSection, IAnalysisTimelineEntry } from "../../models/ShiftAnalysis";
+import {
+  END_OF_SHIFT_LABEL,
+  SIGN_IN_OUT_EXCLUSION_NOTE,
+  START_OF_SHIFT_LABEL,
+  endTimingPhrase,
+  scrubSignInOutTimes,
+  startTimingPhrase,
+  vagueTimeLabel,
+  type SignInOutLabels,
+} from "./analysis.timeFrames";
 
 const MAX_CHART_POINTS = 24;
 const MAX_PIE_SEGMENTS = 6;
@@ -78,7 +88,7 @@ const SHIFT_CONTRACT = `{
   "verdict": "2-4 sentences giving the hiring manager a clear conclusion",
   "highlights": ["4 to 8 specific positive observations, each under 200 chars"],
   "concerns": ["2 to 6 specific risks or gaps, each under 200 chars (empty array if genuinely none)"],
-  "timeline": [{"time": "09:00-10:15", "title": "short label", "detail": "1-2 sentences of what happened"}],
+  "timeline": [{"time": "working window (09:15-10:30), or Start of shift / End of shift for the first and last entries", "title": "short label", "detail": "1-2 sentences of what happened"}],
   "recommendations": [{"title": "short action", "detail": "1-2 sentences", "priority": "high" | "medium" | "low"}],
   "barChart": { "title": "chart title", "unit": "min", "series": [{ "label": "09:00", "value": 42 }] },
   "pieChart": { "title": "chart title", "unit": "min", "segments": [{ "label": "Worked", "value": 420 }] }
@@ -93,13 +103,15 @@ const SHIFT_SYSTEM_PROMPT = [
   "Hard rules:",
   "1. Use only the numbers supplied. Never invent metrics, times, applications, tasks or outcomes. Scores are percentages from 0 to 100; durations are minutes unless stated otherwise. The overall score is authoritative — narrate it, do not recalculate it.",
   "2. The screen evidence is a sample, not continuous surveillance. Describe what was observed in the windows provided, and say plainly when a window was quiet rather than inferring idleness or misconduct.",
-  "3. Name the applications, documents and task types that appear in the screen evidence when describing the work. Quote the time windows.",
+  "3. Name the applications, documents and task types that appear in the screen evidence when describing the work. Quote the working windows from that evidence, never the clock-in or clock-out time.",
   "4. Never reproduce personal data — customer names, email addresses, phone numbers, card numbers or addresses — even if it appears in the evidence. Refer to such records generically.",
   "5. Be fair and specific. Explain the significance of each number rather than repeating it. Where a metric is missing, say so instead of guessing.",
   "6. Never mention which model or vendor produced this report, and never refer to yourself as an AI. It is the company's analysis.",
   "7. Do not use markdown, headings, bullet characters or tables inside the prose fields. Plain sentences only. The array fields are the only lists.",
   "8. If the worker was absent, write the report around missed attendance and its operational impact; do not invent any work.",
   "9. Avoid vague filler such as 'overall it was a good shift'. Every paragraph should add a fact, an interpretation or an action.",
+  "10. Sign-in and sign-out sit outside this report. The frames in which the worker signed in and out are excluded from the evidence: never describe arriving, logging in, handing over or shutting down, and never state the clock-in or clock-out time, or the number of minutes late or early. Describe the start and end only with the relative wording supplied, such as 'at the scheduled start' or 'shortly after the scheduled start'.",
+  "11. Every time range you quote must sit inside the analysed working window. The first timeline entry reads 'Start of shift' and the last 'End of shift', so no report frame overlaps the sign-in or sign-out frames.",
   `Respond with strict JSON only, exactly matching this contract: ${SHIFT_CONTRACT}`,
 ].join(" ");
 
@@ -163,13 +175,20 @@ export const buildShiftPrompt = (context: ShiftAnalysisContext, overallScore: nu
       scheduledMinutes: metrics.scheduledMinutes,
       workedMinutes: metrics.workedMinutes,
       breakMinutes: metrics.breakMinutes,
-      lateMinutes: metrics.lateMinutes,
+      // The sign-in and sign-out times are never supplied: the report is given
+      // only the qualitative wording it is allowed to use.
+      startRelativeToSchedule: startTimingPhrase(metrics.lateMinutes),
+      endRelativeToSchedule: endTimingPhrase(metrics.overtimeMinutes),
       overtimeMinutes: metrics.overtimeMinutes,
       overallPerformanceScore: overallScore,
       adherenceScore: metrics.activityAdherenceScore,
       punctualityScore: metrics.punctualityScore,
       workScore: metrics.workScore,
       absent,
+    },
+    signInOutFrames: {
+      excludedFromAnalysis: Boolean(context.timeFrame),
+      rule: SIGN_IN_OUT_EXCLUSION_NOTE,
     },
     measuredBehaviour: {
       timeUtilisationPercent: derived.timeUtilisationPercent,
@@ -286,31 +305,44 @@ const sanitizeRecommendations = (value: unknown, maxItems: number): IAnalysisRec
 export const sanitizeShiftReport = (
   raw: any,
   metrics: IAnalysisMetrics,
-  fallback: ShiftReportPayload
+  fallback: ShiftReportPayload,
+  labels?: SignInOutLabels
 ): { report: ShiftReportPayload; charts: { bar: any; pie: any } } => {
+  // Hard guarantee: whatever the model wrote, the clock-in and clock-out times
+  // never reach the saved report, and a boundary timeline entry loses its time.
+  const clean = (value: string) => (labels ? scrubSignInOutTimes(value, labels) : value);
+  const cleanList = (values: string[]) => values.map(clean);
+
   const sectionsRaw = raw?.sections && typeof raw.sections === "object" ? raw.sections : {};
   const sections = {} as IAnalysisSection;
   for (const key of ANALYSIS_SECTION_ORDER) {
-    sections[key] = text((sectionsRaw as any)[key], 2600) || fallback.narrative.sections[key];
+    sections[key] = clean(text((sectionsRaw as any)[key], 2600) || fallback.narrative.sections[key]);
   }
 
+  const highlights = textList(raw?.highlights, 8);
+  const concerns = textList(raw?.concerns, 6);
+
   const narrative: ShiftNarrative = {
-    headline: text(raw?.headline, 200) || fallback.narrative.headline,
-    executiveSummary: text(raw?.executiveSummary, 6500) || fallback.narrative.executiveSummary,
-    workerSummary: text(raw?.workerSummary, 1800) || fallback.narrative.workerSummary,
-    workSummary: text(raw?.workSummary, 1800) || fallback.narrative.workSummary,
-    verdict: text(raw?.verdict, 1200) || fallback.narrative.verdict,
-    highlights: textList(raw?.highlights, 8).length
-      ? textList(raw?.highlights, 8)
-      : fallback.narrative.highlights,
-    concerns: Array.isArray(raw?.concerns)
-      ? textList(raw.concerns, 6)
-      : fallback.narrative.concerns,
+    headline: clean(text(raw?.headline, 200) || fallback.narrative.headline),
+    executiveSummary: clean(text(raw?.executiveSummary, 6500) || fallback.narrative.executiveSummary),
+    workerSummary: clean(text(raw?.workerSummary, 1800) || fallback.narrative.workerSummary),
+    workSummary: clean(text(raw?.workSummary, 1800) || fallback.narrative.workSummary),
+    verdict: clean(text(raw?.verdict, 1200) || fallback.narrative.verdict),
+    highlights: highlights.length ? cleanList(highlights) : fallback.narrative.highlights,
+    concerns: Array.isArray(raw?.concerns) ? cleanList(concerns) : fallback.narrative.concerns,
     sections,
   };
 
-  const timeline = sanitizeTimeline(raw?.timeline, 14);
-  const recommendations = sanitizeRecommendations(raw?.recommendations, 8);
+  const timeline = sanitizeTimeline(raw?.timeline, 14).map((entry) => ({
+    time: labels ? vagueTimeLabel(entry.time, labels) : entry.time,
+    title: clean(entry.title),
+    detail: clean(entry.detail),
+  }));
+  const recommendations = sanitizeRecommendations(raw?.recommendations, 8).map((entry) => ({
+    ...entry,
+    title: clean(entry.title),
+    detail: clean(entry.detail),
+  }));
 
   const barSeries = chartPoints(raw?.barChart?.series, MAX_CHART_POINTS);
   const pieSegments = chartPoints(raw?.pieChart?.segments, MAX_PIE_SEGMENTS).filter(
@@ -365,12 +397,13 @@ export const buildFallbackShiftReport = (
 
   if (absent) {
     concerns.push(
-      `${name} did not clock in for the scheduled ${formatDuration(metrics.scheduledMinutes)} shift.`
+      `${name} did not sign in for the scheduled ${formatDuration(metrics.scheduledMinutes)} shift.`
     );
   } else {
     if (overallScore >= 80) highlights.push(`Overall performance score of ${overallScore}% (${band}).`);
-    if (metrics.lateMinutes > 0) concerns.push(`Clock-in was ${metrics.lateMinutes} minute(s) late.`);
-    else if (!absent) highlights.push("Clocked in on time.");
+    if (metrics.lateMinutes > 0)
+      concerns.push(`The worker signed in ${startTimingPhrase(metrics.lateMinutes)}.`);
+    else if (!absent) highlights.push("Signed in at the scheduled start.");
     if (metrics.workScore >= 85)
       highlights.push(
         `Completed ${formatDuration(metrics.workedMinutes)} of the scheduled ${formatDuration(metrics.scheduledMinutes)}.`
@@ -397,7 +430,7 @@ export const buildFallbackShiftReport = (
   }
 
   const timeLine = absent
-    ? `No time was recorded for this shift. The scheduled ${formatDuration(metrics.scheduledMinutes)} window passed without a clock-in, and no monitoring session, break or activity data exists to review.`
+    ? `No time was recorded for this shift. The scheduled ${formatDuration(metrics.scheduledMinutes)} window passed without a sign-in, and no monitoring session, break or activity data exists to review.`
     : `The shift was scheduled for ${formatDuration(metrics.scheduledMinutes)}. ${formatDuration(
         metrics.workedMinutes
       )} of work was recorded (${derived.timeUtilisationPercent}% utilisation)${
@@ -410,9 +443,9 @@ export const buildFallbackShiftReport = (
 
   const attendanceLine = absent
     ? `${name} was marked absent for "${templateName}". Attendance is the first control in this engagement: a missed shift leaves the client's queue uncovered and normally triggers a same-day conversation with the worker and their supervisor.`
-    : `${name} attended this "${templateName}" shift ${
-        metrics.lateMinutes > 0 ? `${metrics.lateMinutes} minute(s) late` : "on time"
-      }, with a punctuality score of ${metrics.punctualityScore}% and a schedule adherence score of ${
+    : `${name} attended this "${templateName}" shift, signing in ${startTimingPhrase(
+        metrics.lateMinutes
+      )}, with a punctuality score of ${metrics.punctualityScore}% and a schedule adherence score of ${
         metrics.activityAdherenceScore
       }%. The session concluded through ${closureLabel(metrics.closureReason)}.`;
 
@@ -432,7 +465,7 @@ export const buildFallbackShiftReport = (
 
   const riskLine = absent
     ? "The principal risk is coverage: an unattended shift exposes the client to missed service levels. Repeated absences should be escalated under the attendance policy."
-    : `${metrics.lateMinutes > 0 ? `Lateness of ${metrics.lateMinutes} minute(s) is a repeat-attendance risk. ` : ""}${
+    : `${metrics.lateMinutes > 0 ? "A late start is a repeat-attendance risk. " : ""}${
         metrics.overtimeMinutes > 0
           ? `${formatDuration(metrics.overtimeMinutes)} of overtime suggests either scope creep or under-staffing and should be reviewed against the agreed schedule. `
           : ""
@@ -476,7 +509,7 @@ export const buildFallbackShiftReport = (
   const executiveSummary = absent
     ? `${name} was scheduled for "${templateName}" on ${context.shift.workDateKey} for ${formatDuration(
         metrics.scheduledMinutes
-      )} but did not clock in. No work, break or monitoring activity was captured, so the shift scores ${overallScore}%.\n\nThe operational consequence is coverage: the scheduled window passed with no recorded activity. This report records the absence, sets out the evidence position and recommends a same-day conversation with the worker and their supervisor.\n\nNo screen evidence exists for an absent shift, so nothing in this report infers what the worker was doing.`
+      )} but did not sign in. No work, break or monitoring activity was captured, so the shift scores ${overallScore}%.\n\nThe operational consequence is coverage: the scheduled window passed with no recorded activity. This report records the absence, sets out the evidence position and recommends a same-day conversation with the worker and their supervisor.\n\nNo screen evidence exists for an absent shift, so nothing in this report infers what the worker was doing.`
     : `${name} worked "${templateName}" on ${context.shift.workDateKey}, recording ${formatDuration(
         metrics.workedMinutes
       )} against a scheduled ${formatDuration(metrics.scheduledMinutes)}. The shift scores ${overallScore}% overall (${band}), with ${metrics.punctualityScore}% punctuality, ${metrics.activityAdherenceScore}% schedule adherence and ${metrics.workScore}% time-on-task.\n\n${timeLine}\n\nOn the evidence available, the shift reads as ${band}. ${
@@ -493,9 +526,9 @@ export const buildFallbackShiftReport = (
       executiveSummary,
       workerSummary: absent
         ? `${name} did not attend the scheduled "${templateName}" shift. Attendance, punctuality and work scores therefore stand at 0%.`
-        : `${name} attended "${templateName}" ${
-            metrics.lateMinutes > 0 ? `${metrics.lateMinutes} minute(s) late` : "on time"
-          }, completing ${formatDuration(metrics.workedMinutes)} of a scheduled ${formatDuration(
+        : `${name} attended "${templateName}", signing in ${startTimingPhrase(
+            metrics.lateMinutes
+          )}, completing ${formatDuration(metrics.workedMinutes)} of a scheduled ${formatDuration(
             metrics.scheduledMinutes
           )}. Punctuality scored ${metrics.punctualityScore}%, schedule adherence ${metrics.activityAdherenceScore}% and time-on-task ${metrics.workScore}%.`,
       workSummary: absent
@@ -584,15 +617,15 @@ const enrichShiftSections = (
     : 0;
 
   const attendanceExtra = absent
-    ? "Attendance is recorded directly, so there is no ambiguity in this section: the scheduled window opened and closed without a clock-in or a monitoring session. The absence should be confirmed as approved or unapproved before any performance action is considered."
+    ? "Attendance is recorded directly, so there is no ambiguity in this section: the scheduled window opened and closed without a sign-in or a monitoring session. The absence should be confirmed as approved or unapproved before any performance action is considered."
     : `Across the scheduled ${formatDuration(metrics.scheduledMinutes)} the worker accounted for ${formatDuration(
         workedPlusBreaks
       )} of work and breaks (${accountedPercent}%), leaving ${formatDuration(
         derived.idleMinutes
       )} unaccounted for. ${
         metrics.lateMinutes > 0
-          ? `The ${metrics.lateMinutes}-minute late start is the only punctuality deduction, and the ${metrics.punctualityScore}% score reflects it directly.`
-          : "There was no lateness deduction: the clock-in matched the scheduled start."
+          ? `The late start is the only punctuality deduction, and the ${metrics.punctualityScore}% score reflects it directly.`
+          : "There was no lateness deduction: the sign-in matched the scheduled start."
       } ${
         metrics.overtimeMinutes > 0
           ? `${formatDuration(metrics.overtimeMinutes)} of overtime was recorded after the scheduled end and should be checked against the agreed tolerance rather than assumed to be scope creep.`
@@ -625,7 +658,7 @@ const enrichShiftSections = (
         derived.topTasks.length
           ? `Recurring task labels were ${derived.topTasks.slice(0, 5).join(", ")}.`
           : "No recurring task labels were extracted."
-      } Because windows are sampled rather than continuous, a gap between windows is not evidence of inactivity; the only windows that show no work are the ones the narration itself marks idle.`;
+      } Because windows are sampled rather than continuous, a gap between windows is not evidence of inactivity; the only windows that show no work are the ones the narration itself marks idle. The sign-in and sign-out frames are excluded from these windows, so no time frame in this report overlaps the worker's arrival or departure.`;
 
   const riskExtra = absent
     ? "The operational risk is coverage, and the compliance question is whether the absence was approved. Both are administrative follow-ups, not performance findings."
@@ -660,12 +693,14 @@ const buildFallbackTimeline = (context: ShiftAnalysisContext): IAnalysisTimeline
   const { metrics, screen } = context;
   const entries: IAnalysisTimelineEntry[] = [
     {
-      time: context.shift.clockInLabel || context.shift.shiftStartLabel || "Start",
-      title: metrics.attendanceStatus === "absent" ? "No clock-in recorded" : "Shift began",
+      // The sign-in frame has no clock time in the report: the vague label is
+      // the point of excluding the frame.
+      time: START_OF_SHIFT_LABEL,
+      title: metrics.attendanceStatus === "absent" ? "No sign-in recorded" : "Shift began",
       detail:
         metrics.attendanceStatus === "absent"
           ? "The scheduled window opened with no attendance event."
-          : `Clocked in${metrics.lateMinutes ? ` ${metrics.lateMinutes} minute(s) late` : " on time"}.`,
+          : `Signed in ${startTimingPhrase(metrics.lateMinutes)}. The sign-in frame itself sits outside the working windows below.`,
     },
   ];
 
@@ -679,11 +714,11 @@ const buildFallbackTimeline = (context: ShiftAnalysisContext): IAnalysisTimeline
 
   if (metrics.attendanceStatus !== "absent") {
     entries.push({
-      time: context.shift.clockOutLabel || "End",
+      time: END_OF_SHIFT_LABEL,
       title: "Shift concluded",
       detail: `${formatDuration(metrics.workedMinutes)} worked; session closed through ${closureLabel(
         metrics.closureReason
-      )}.`,
+      )}. The sign-out frame sits outside the working windows above.`,
     });
   }
 
@@ -721,13 +756,14 @@ const PERIOD_SYSTEM_PROMPT = [
   "Hard rules:",
   "1. Use only the numbers supplied. Never invent metrics, dates, applications, tasks or outcomes. Scores are percentages from 0 to 100; durations are minutes unless labelled otherwise.",
   "2. The screen evidence is a sample of periodic screenshots, not continuous surveillance. Describe what the windows show, and say plainly when a window was quiet. Never infer misconduct from a quiet screen.",
-  "3. Tell the story of the period chronologically in the screenStory section: which weeks were busiest, which tools and task types recurred, and how the work changed over time. Quote the windows and applications that appear in the evidence.",
+  "3. Tell the story of the period chronologically in the screenStory section: which weeks were busiest, which tools and task types recurred, and how the work changed over time. Quote the working windows and applications that appear in the evidence, never a clock-in or clock-out time.",
   "4. Name workers exactly as they are listed in the data when comparing them. Do not invent workers.",
   "5. Never reproduce personal data — customer names, email addresses, phone numbers, card numbers or addresses. Refer to such records generically.",
   "6. Never mention which model or vendor produced this report, and never refer to yourself as an AI.",
   "7. Do not use markdown, headings, bullet characters or tables inside the prose fields. Plain sentences only. The array fields are the only lists.",
   "8. If a worker has no screen evidence, say so in their note instead of guessing.",
   "9. Where the period is short or the sample small, say that the conclusions are provisional rather than overstating them.",
+  "10. Sign-in and sign-out frames are excluded from the evidence and from every window in this report. Describe the start and end of a shift only in relative terms such as 'at the scheduled start' or 'shortly after the scheduled start': never state a clock time for them, and never total the minutes of lateness. Count late starts rather than measuring them.",
   `Respond with strict JSON only, exactly matching this contract: ${PERIOD_CONTRACT}`,
 ].join(" ");
 
@@ -764,6 +800,11 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
   const { range, totals, rows, period, story, shifts, workerScreenNotes } = context;
   const singleWorker = rows.length === 1;
 
+  // Minute-level lateness is a sign-in detail the report is not allowed to
+  // quantify; only the count of late starts is supplied.
+  const totalsForPrompt: Record<string, unknown> = { ...totals };
+  delete totalsForPrompt.lateMinutes;
+
   const userPrompt = JSON.stringify({
     reportFor: "Hiring manager",
     scope: singleWorker ? `single worker: ${rows[0]?.name}` : `team of ${rows.length} workers`,
@@ -776,10 +817,10 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
     scoreDefinitions: {
       overallScore: "weighted 0-100 KPI score per concluded shift",
       adherence: "0-100, how closely the shift matched the planned schedule",
-      punctuality: "0-100, derived from lateness on clock-in",
+      punctuality: "0-100, derived from lateness at the start of the shift",
       activePercent: "percentage of tracked one-minute samples with any mouse activity",
     },
-    totals,
+    totals: totalsForPrompt,
     periodAnalytics: {
       utilisationPercent: period.utilisationPercent,
       presencePercent: period.presencePercent,
@@ -943,7 +984,7 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
       concerns.push(`${totals.absentCount} absent shift(s) were recorded in this period.`);
   }
   if (totals.lateShifts > 0)
-    concerns.push(`${totals.lateShifts} shift(s) started late, totalling ${totals.lateMinutes} late minutes.`);
+    concerns.push(`${totals.lateShifts} shift(s) began after the scheduled start.`);
   if (totals.overtimeMinutes > 0)
     concerns.push(`${formatDuration(totals.overtimeMinutes)} of overtime was recorded in the period.`);
 
@@ -971,7 +1012,7 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
       : "No absences were recorded, which is the strongest attendance result available in this dataset."
   } ${
     totals.lateShifts
-      ? `${totals.lateShifts} late start(s) totalling ${totals.lateMinutes} minute(s) suggest a start-of-day reliability issue rather than a one-off.`
+      ? `${totals.lateShifts} late start(s) suggest a start-of-day reliability issue rather than a one-off.`
       : "Every recorded shift started on time."
   }`;
 
@@ -1067,7 +1108,7 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
   };
 
   narrative.sections = enrichPeriodSections(context, narrative.sections);
-  narrative.executiveSummary = `${narrative.executiveSummary}\n\nMethod note: every figure in this report is derived from concluded shifts and their stored screenshots. Narration describes sampled windows rather than continuous monitoring, and the report says so wherever the sample limits a conclusion. Screenshots are reproduced only for the named hiring manager.`;
+  narrative.executiveSummary = `${narrative.executiveSummary}\n\nMethod note: every figure in this report is derived from concluded shifts and their stored screenshots. Sign-in and sign-out frames are excluded from the evidence and from every window, so no two shifts share a time frame, and those moments are described only in relative terms. Narration describes sampled windows rather than continuous monitoring, and the report says so wherever the sample limits a conclusion. Screenshots are reproduced only for the named hiring manager.`;
 
   return narrative;
 };
@@ -1102,7 +1143,7 @@ const enrichPeriodSections = (
     totals.workedMinutes
   )} of work against ${formatDuration(totals.scheduledMinutes)} scheduled. ${totals.absentCount} absence(s) and ${
     totals.lateShifts
-  } late start(s) (${totals.lateMinutes} minutes) account for most of the shortfall; breaks account for ${formatDuration(
+  } late start(s) account for most of the shortfall; breaks account for ${formatDuration(
     totals.breakMinutes
   )} and overtime for ${formatDuration(
     totals.overtimeMinutes
@@ -1110,7 +1151,7 @@ const enrichPeriodSections = (
 
   const screenExtra = `Across the period ${period.screen.screenshots} screenshots were stored, ${period.screen.narratedShifts} shifts were narrated into ${period.screen.blocks} windows: ${period.screen.focused} read as focused, ${period.screen.mixed} as mixed and ${period.screen.idle} as idle. ${
     apps.length ? `The most frequent applications were ${apps.slice(0, 5).join(", ")}.` : "No dominant application could be established."
-  } The chronology is a sample of each day, so this report treats a gap between windows as unobserved rather than idle, and only calls a window idle when the narration says so.`;
+  } The chronology is a sample of each day, so this report treats a gap between windows as unobserved rather than idle, and only calls a window idle when the narration says so. Sign-in and sign-out frames are excluded from every window, so consecutive shifts never share a time frame in this report.`;
 
   const patternsExtra = `Weekly movement was ${
     period.weeklyTrend.map((week) => `${week.label} ${week.averageScore}% (${week.shifts} shifts)`).join("; ") ||

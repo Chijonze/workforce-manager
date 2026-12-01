@@ -19,7 +19,13 @@ import {
   getActivityNarration,
 } from "../vision/activityNarration.service";
 import { businessTimeZone, visionConfig } from "../vision/vision.config";
-import { formatCaptureTime, formatWindow } from "../vision/vision.time";
+import { formatWindow } from "../vision/vision.time";
+import {
+  buildSignInOutFrames,
+  clipToAnalysedWindow,
+  signInOutLabels,
+  type ShiftTimeFrames,
+} from "./analysis.timeFrames";
 import {
   buildHourlyActivity,
   clampScore,
@@ -55,6 +61,7 @@ const SWEEP_MAX_SHIFTS = 150;
 const PDF_CAPTURE_COUNT = 6;
 /** Shift screenshots a block may be paired with for the report's evidence grid. */
 const CAPTURE_MATCH_WINDOW_MS = 45 * 60_000;
+const MAX_OVERVIEW_CHARS = 1600;
 const AGGREGATE_MAX_DAYS = 366;
 const AGGREGATE_NARRATION_LIMIT = 60;
 const AGGREGATE_STORY_BEATS = 30;
@@ -130,9 +137,21 @@ const nearestCapture = (captures: any[], at: Date) => {
   return best;
 };
 
+/**
+ * The narration overview is rebuilt from the retained windows rather than copied
+ * from the narration document: the original string still carries the sign-in and
+ * sign-out windows and their clock times, which the report must not show.
+ */
+const composeScreenOverview = (blocks: ShiftScreenBlock[]) =>
+  blocks
+    .map((block) => `${block.window}: ${block.summary}`)
+    .join(" ")
+    .slice(0, MAX_OVERVIEW_CHARS);
+
 const buildScreenBlocks = (
   narration: IActivityNarration | null,
-  captures: any[]
+  captures: any[],
+  timeFrame: ShiftTimeFrames | null
 ): ShiftScreenBlock[] => {
   const timeZone = businessTimeZone();
   const withSummary = (narration?.blocks || []).filter((block) => block.summary);
@@ -143,24 +162,31 @@ const buildScreenBlocks = (
   );
   const chosen = confident.length ? confident : withSummary;
 
-  return chosen.map((block) => {
-    const capture = nearestCapture(captures, new Date(block.startedAt));
-    return {
-      index: block.index,
-      window: formatWindow(block.startedAt, block.endedAt, timeZone),
-      startedAt: new Date(block.startedAt).toISOString(),
-      endedAt: new Date(block.endedAt).toISOString(),
-      summary: block.summary,
-      apps: block.apps || [],
-      tasks: block.tasks || [],
-      activity: block.activity,
-      evidence: block.evidence || "",
-      concerns: block.concerns || [],
-      confidence: block.confidence || 0,
-      source: block.source,
-      captureId: capture ? String(capture._id) : null,
-      capturedAt: capture ? new Date(capture.capturedAt).toISOString() : null,
-    };
+  // Sign-in and sign-out frames are excluded from the report. A window that
+  // falls entirely inside one is dropped; a window that straddles one is clipped
+  // to the analysed time, so no reported frame overlaps the next shift's.
+  return chosen.flatMap((block) => {
+    const clipped = clipToAnalysedWindow(block.startedAt, block.endedAt, timeFrame);
+    if (!clipped) return [];
+    const capture = nearestCapture(captures, clipped.start);
+    return [
+      {
+        index: block.index,
+        window: formatWindow(clipped.start, clipped.end, timeZone),
+        startedAt: clipped.start.toISOString(),
+        endedAt: clipped.end.toISOString(),
+        summary: block.summary,
+        apps: block.apps || [],
+        tasks: block.tasks || [],
+        activity: block.activity,
+        evidence: block.evidence || "",
+        concerns: block.concerns || [],
+        confidence: block.confidence || 0,
+        source: block.source,
+        captureId: capture ? String(capture._id) : null,
+        capturedAt: capture ? new Date(capture.capturedAt).toISOString() : null,
+      },
+    ];
   });
 };
 
@@ -220,22 +246,30 @@ const collectShiftAnalysisContext = async (shift: any): Promise<ShiftAnalysisCon
     eventCounts,
   };
 
-  const screenBlocks = buildScreenBlocks(
-    (narration as IActivityNarration | null) || null,
-    monitoring?.captures || []
+  const lastCaptureAt = ((monitoring?.captures || []) as any[]).reduce<Date | null>(
+    (latest: Date | null, capture: any) => {
+      const at = new Date(capture.capturedAt);
+      if (Number.isNaN(at.getTime())) return latest;
+      return !latest || at.getTime() > latest.getTime() ? at : latest;
+    },
+    null
   );
 
-  const timeZone = businessTimeZone();
+  // The end of the shift is the clock-out; auto-closed shifts fall back to the
+  // monitoring session's end or its final capture.
+  const timeFrame = buildSignInOutFrames({
+    clockIn: shift.clockInTime,
+    clockOut: shift.clockOutTime || monitoring?.endedAt || lastCaptureAt,
+  });
+
+  const screenBlocks = buildScreenBlocks(
+    (narration as IActivityNarration | null) || null,
+    monitoring?.captures || [],
+    timeFrame
+  );
+
   const workDateKey = toDayKey(shift.scheduledStartTime || shift.clockInTime);
-  const enrichedShift = {
-    ...shift,
-    workDateKey,
-    clockInLabel: shift.clockInTime ? formatCaptureTime(shift.clockInTime, timeZone) : "",
-    clockOutLabel: shift.clockOutTime ? formatCaptureTime(shift.clockOutTime, timeZone) : "",
-    shiftStartLabel: shift.scheduledStartTime
-      ? formatCaptureTime(shift.scheduledStartTime, timeZone)
-      : "",
-  };
+  const enrichedShift = { ...shift, workDateKey };
 
   return {
     shift: enrichedShift,
@@ -246,9 +280,10 @@ const collectShiftAnalysisContext = async (shift: any): Promise<ShiftAnalysisCon
     metrics,
     derived: deriveShiftMetrics(metrics, screenBlocks),
     narration: (narration as IActivityNarration | null) || null,
+    timeFrame,
     screen: {
       status: narration?.status || "none",
-      overview: narration?.overview || "",
+      overview: composeScreenOverview(screenBlocks),
       coverage: {
         screenshots: narration?.coverage?.captures || 0,
         uniqueFrames: narration?.coverage?.uniqueFrames || 0,
@@ -319,7 +354,12 @@ export const generateShiftAnalysis = async (
         userId: context.worker?._id,
       });
 
-      const sanitized = sanitizeShiftReport(result.data, context.metrics, fallback);
+      const sanitized = sanitizeShiftReport(
+        result.data,
+        context.metrics,
+        fallback,
+        signInOutLabels(context.timeFrame)
+      );
       const narrative = sanitized.report.narrative;
       if (narrative.executiveSummary.length >= 120 || narrative.sections.screen.length >= 80) {
         report = sanitized.report;
@@ -369,7 +409,7 @@ export const generateShiftAnalysis = async (
       screenActivity: narration
         ? {
             status: narration.status,
-            overview: narration.overview,
+            overview: context.screen.overview,
             blocks: screenActivityBlocks,
             coverage: narration.coverage,
           }
@@ -889,7 +929,7 @@ const collectAggregateContext = async (
     (analyses as any[]).map((analysis) => [String(analysis.shiftSessionId), analysis])
   );
   const narrationShiftIds = [...analysedByShiftId.keys()].slice(-AGGREGATE_NARRATION_LIMIT);
-  const [narrations, monitoringSessions] = await Promise.all([
+  const [narrations, monitoringSessions, narrationShifts] = await Promise.all([
     narrationShiftIds.length
       ? ActivityNarration.find({ shiftSessionId: { $in: narrationShiftIds } })
           .select("shiftSessionId userId overview status blocks coverage")
@@ -900,11 +940,25 @@ const collectAggregateContext = async (
           .select("shiftSessionId captures")
           .lean()
       : Promise.resolve([]),
+    // Needed to trim each shift's sign-in and sign-out frames from the beats.
+    narrationShiftIds.length
+      ? ShiftSession.find({ _id: { $in: narrationShiftIds } })
+          .select("clockInTime clockOutTime")
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   const capturesByShift = new Map<string, any[]>();
   for (const session of monitoringSessions as any[]) {
     capturesByShift.set(String(session.shiftSessionId), session.captures || []);
+  }
+
+  const framesByShift = new Map<string, ShiftTimeFrames | null>();
+  for (const session of narrationShifts as any[]) {
+    framesByShift.set(
+      String(session._id),
+      buildSignInOutFrames({ clockIn: session.clockInTime, clockOut: session.clockOutTime })
+    );
   }
 
   const storyAll: AggregateStoryBeat[] = [];
@@ -928,12 +982,18 @@ const collectAggregateContext = async (
     const blocks = (narration.blocks || []).filter((block: any) => block.summary);
     if (!blocks.length) continue;
 
+    // Sign-in and sign-out frames are excluded from the period's time frames.
+    const frames = framesByShift.get(shiftId) ?? null;
+
     screenStats.narratedShifts += 1;
-    screenStats.blocks += blocks.length;
 
     if (!workerNotes[workerName]) workerNotes[workerName] = [];
 
     for (const block of blocks) {
+      const clipped = clipToAnalysedWindow(block.startedAt, block.endedAt, frames);
+      if (!clipped) continue;
+
+      screenStats.blocks += 1;
       if (block.activity === "focused") screenStats.focused += 1;
       else if (block.activity === "mixed") screenStats.mixed += 1;
       else if (block.activity === "idle") screenStats.idle += 1;
@@ -946,9 +1006,10 @@ const collectAggregateContext = async (
       }
 
       if (block.summary && block.confidence >= 35) {
+        const window = formatWindow(clipped.start, clipped.end, timeZone);
         storyAll.push({
-          at: new Date(block.startedAt).toISOString(),
-          label: formatWindow(block.startedAt, block.endedAt, timeZone),
+          at: clipped.start.toISOString(),
+          label: window,
           worker: workerName,
           date: String(analysis.workDate),
           summary: block.summary,
@@ -963,11 +1024,7 @@ const collectAggregateContext = async (
 
         if (workerNotes[workerName].length < 3) {
           workerNotes[workerName].push(
-            `${String(analysis.workDate)} ${formatWindow(
-              block.startedAt,
-              block.endedAt,
-              timeZone
-            )}: ${block.summary}`
+            `${String(analysis.workDate)} ${window}: ${block.summary}`
           );
         }
       }
@@ -1043,7 +1100,10 @@ const collectAggregateContext = async (
     if (!analysis) continue;
     const acc = accumulators.get(String(analysis.userId));
     if (!acc) continue;
+    const frames = framesByShift.get(shiftId) ?? null;
     for (const block of narration.blocks || []) {
+      // Same exclusion as the story beats, so the counts agree with the narrative.
+      if (!clipToAnalysedWindow(block.startedAt, block.endedAt, frames)) continue;
       if (block.activity === "focused") acc.row.focusedBlocks += 1;
       else if (block.activity === "idle") acc.row.idleBlocks += 1;
     }

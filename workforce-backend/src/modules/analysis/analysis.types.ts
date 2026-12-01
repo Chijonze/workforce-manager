@@ -7,6 +7,7 @@ import type {
   IAnalysisTimelineEntry,
 } from "../../models/ShiftAnalysis";
 import type { IPeriodSections, IPeriodWorkerNote } from "../../models/PeriodAnalysis";
+import type { ShiftTimeFrames } from "./analysis.timeFrames";
 
 export type ShiftScreenBlock = {
   index: number;
@@ -33,6 +34,11 @@ export type ShiftAnalysisContext = {
   metrics: IAnalysisMetrics;
   derived: IAnalysisDerived;
   narration: IActivityNarration | null;
+  /**
+   * The shift's sign-in and sign-out frames and the analysed window between
+   * them. Null when the shift has no usable clock-in/clock-out.
+   */
+  timeFrame: ShiftTimeFrames | null;
   screen: {
     status: string;
     overview: string;
