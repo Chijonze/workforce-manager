@@ -152,6 +152,25 @@ export const deriveShiftMetrics = (
   };
 };
 
+/**
+ * Worked time is a period total: it depends on the chosen range and duplicates
+ * when two reports overlap, so the period report never prints it. A qualitative
+ * coverage phrase (plus the utilisation percentage) carries the meaning instead.
+ */
+export const describeWorkedShare = (workedMinutes: number, scheduledMinutes: number) => {
+  if (!Number.isFinite(scheduledMinutes) || scheduledMinutes <= 0) {
+    return "no scheduled time to compare against";
+  }
+  const share = workedMinutes / scheduledMinutes;
+  if (share >= 0.995) return "the full scheduled time";
+  if (share >= 0.95) return "close to the full scheduled time";
+  if (share >= 0.85) return "the great majority of the scheduled time";
+  if (share >= 0.7) return "most of the scheduled time";
+  if (share >= 0.5) return "a substantial share of the scheduled time";
+  if (share > 0) return "well short of the scheduled time";
+  return "none of the scheduled time";
+};
+
 export const scoreBandFor = (score: number) => {
   if (score >= 90) return "excellent";
   if (score >= 80) return "strong";

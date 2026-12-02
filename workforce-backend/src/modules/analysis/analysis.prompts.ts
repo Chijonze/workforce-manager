@@ -2,6 +2,7 @@ import type { IAnalysisMetrics } from "../../models/ShiftAnalysis";
 import type { IPeriodWorkerNote, IPeriodSections } from "../../models/PeriodAnalysis";
 import {
   closureLabel,
+  describeWorkedShare,
   formatDuration,
   scoreBandFor,
 } from "./analysis.metrics";
@@ -764,6 +765,7 @@ const PERIOD_SYSTEM_PROMPT = [
   "8. If a worker has no screen evidence, say so in their note instead of guessing.",
   "9. Where the period is short or the sample small, say that the conclusions are provisional rather than overstating them.",
   "10. Sign-in and sign-out frames are excluded from the evidence and from every window in this report. Describe the start and end of a shift only in relative terms such as 'at the scheduled start' or 'shortly after the scheduled start': never state a clock time for them, and never total the minutes of lateness. Count late starts rather than measuring them.",
+  "11. Total worked time is withheld. Never state a total worked time, a worked duration in hours or minutes, or a sum of shift durations, and never describe worked time as a measurable total. Say how much of the scheduled time was covered using only the qualitative coverage wording supplied (for example 'most of the scheduled time'), and use the utilisation percentage when a quantitative figure is needed.",
   `Respond with strict JSON only, exactly matching this contract: ${PERIOD_CONTRACT}`,
 ].join(" ");
 
@@ -771,9 +773,10 @@ const workerNoteFallback = (row: AggregateWorkerRow): IPeriodWorkerNote => ({
   name: row.name,
   summary: `${row.name} completed ${row.shiftCount} analysed shift${row.shiftCount === 1 ? "" : "s"} in this period${
     row.absentCount ? `, with ${row.absentCount} absence${row.absentCount === 1 ? "" : "s"}` : ""
-  }, averaging ${row.averageScore}% overall and ${row.averageAdherence}% schedule adherence. ${formatDuration(
-    row.workedMinutes
-  )} of work was recorded against ${formatDuration(row.scheduledMinutes)} scheduled.${
+  }, averaging ${row.averageScore}% overall and ${row.averageAdherence}% schedule adherence. Recorded work covered ${describeWorkedShare(
+    row.workedMinutes,
+    row.scheduledMinutes
+  )}.${
     row.screenBlocks
       ? ` Screen narration covered ${row.screenBlocks} window${row.screenBlocks === 1 ? "" : "s"} across ${row.screenShifts} shift${row.screenShifts === 1 ? "" : "s"}.`
       : " No screen narration was available for this worker's shifts."
@@ -804,6 +807,13 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
   // quantify; only the count of late starts is supplied.
   const totalsForPrompt: Record<string, unknown> = { ...totals };
   delete totalsForPrompt.lateMinutes;
+  // Worked time is a range-dependent total that duplicates when reports overlap:
+  // the report gets a qualitative coverage phrase instead of the figure.
+  delete totalsForPrompt.workedMinutes;
+  totalsForPrompt.workedTimeCoverage = describeWorkedShare(
+    totals.workedMinutes,
+    totals.scheduledMinutes
+  );
 
   const userPrompt = JSON.stringify({
     reportFor: "Hiring manager",
@@ -821,12 +831,18 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
       activePercent: "percentage of tracked one-minute samples with any mouse activity",
     },
     totals: totalsForPrompt,
+    workedTimeRule:
+      "Worked durations are withheld from this report. Describe coverage of the scheduled time only with the qualitative wording supplied, and use the utilisation percentage when a figure is needed. Never state a total worked time, a per-shift worked duration, or the sum of shift durations.",
     periodAnalytics: {
       utilisationPercent: period.utilisationPercent,
       presencePercent: period.presencePercent,
       attendance: period.attendance,
       closureReasons: period.closures,
-      weeklyTrend: period.weeklyTrend,
+      weeklyTrend: period.weeklyTrend.map((week) => ({
+        label: week.label,
+        shifts: week.shifts,
+        averageScore: week.averageScore,
+      })),
       activityByHour: period.hourlyActivity,
       topApplications: period.topApps,
       recurringTasks: period.topTasks,
@@ -840,11 +856,10 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
       averageScore: row.averageScore,
       averageAdherence: row.averageAdherence,
       averagePunctuality: row.averagePunctuality,
-      workedMinutes: row.workedMinutes,
+      workedTimeCoverage: describeWorkedShare(row.workedMinutes, row.scheduledMinutes),
       scheduledMinutes: row.scheduledMinutes,
       breakMinutes: row.breakMinutes,
       overtimeMinutes: row.overtimeMinutes,
-      averageMinutesPerShift: row.averageWorkedMinutes,
       screenWindows: row.screenBlocks,
       screenShifts: row.screenShifts,
       focusedWindows: row.focusedBlocks,
@@ -869,7 +884,6 @@ export const buildAggregatePrompt = (context: AggregateContext) => {
       worker: shift.worker,
       score: shift.score,
       adherence: shift.adherence,
-      workedMinutes: shift.workedMinutes,
       scheduledMinutes: shift.scheduledMinutes,
       attendance: shift.attendance,
       closure: shift.closure,
@@ -954,9 +968,7 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
     if (top.averageAdherence >= 80)
       highlights.push(`Schedule adherence averaged ${top.averageAdherence}% across the period.`);
     highlights.push(
-      `${formatDuration(totals.workedMinutes)} of work was recorded against ${formatDuration(
-        totals.scheduledMinutes
-      )} scheduled.`
+      `Recorded work covered ${describeWorkedShare(totals.workedMinutes, totals.scheduledMinutes)}.`
     );
     if (top.screenBlocks)
       highlights.push(`${top.screenBlocks} screen windows were narrated from stored screenshots.`);
@@ -974,9 +986,10 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
     if (totals.averageAdherence >= 80)
       highlights.push(`Schedule adherence averaged ${totals.averageAdherence}% for the period.`);
     highlights.push(
-      `${totals.analyses} concluded shift(s) were analysed, covering ${formatDuration(
-        totals.workedMinutes
-      )} of recorded work.`
+      `${totals.analyses} concluded shift(s) were analysed; recorded work covered ${describeWorkedShare(
+        totals.workedMinutes,
+        totals.scheduledMinutes
+      )}.`
     );
     if (lowest && lowest.averageScore < 70)
       concerns.push(`${lowest.name} averaged ${lowest.averageScore}% — the lowest score of the period.`);
@@ -995,16 +1008,18 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
           : top.averageScore >= 70
             ? "That average sits in the steady band: acceptable delivery, with identifiable room to improve the weakest KPI."
             : "That average sits below the comfortable line and warrants a structured improvement plan."
-      } ${formatDuration(top.workedMinutes)} of work was recorded across ${top.shiftCount} shift(s), or ${formatDuration(
-        top.averageWorkedMinutes
-      )} per shift on average.`
-    : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} workers generated ${totals.analyses} analysed shifts, averaging ${totals.averageScore}% overall and ${totals.averageAdherence}% adherence. ${formatDuration(
-        totals.workedMinutes
-      )} of work was recorded against ${formatDuration(totals.scheduledMinutes)} scheduled.\n\n${top.name} led the period at ${top.averageScore}% across ${top.shiftCount} shifts, while ${lowest.name} closed at ${lowest.averageScore}%. The gap between them is ${
+      } Recorded work across those ${top.shiftCount} shift(s) covered ${describeWorkedShare(
+        top.workedMinutes,
+        top.scheduledMinutes
+      )}.`
+    : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} workers generated ${totals.analyses} analysed shifts, averaging ${totals.averageScore}% overall and ${totals.averageAdherence}% adherence. Recorded work covered ${describeWorkedShare(
+        totals.workedMinutes,
+        totals.scheduledMinutes
+      )}.\n\n${top.name} led the period at ${top.averageScore}% across ${top.shiftCount} shifts, while ${lowest.name} closed at ${lowest.averageScore}%. The gap between them is ${
         top.averageScore - lowest.averageScore
       } points, which is wide enough to justify differentiated review cadences.`;
 
-  const attendanceSection = `Attendance across the period breaks down as ${period.attendance.onTime} on-time shift(s), ${period.attendance.late} late, ${period.attendance.veryLate} very late, ${period.attendance.absent} absent and ${period.attendance.overtime} recorded as overtime. Utilisation — worked minutes against scheduled minutes — was ${period.utilisationPercent}%, with ${formatDuration(
+  const attendanceSection = `Attendance across the period breaks down as ${period.attendance.onTime} on-time shift(s), ${period.attendance.late} late, ${period.attendance.veryLate} very late, ${period.attendance.absent} absent and ${period.attendance.overtime} recorded as overtime. Utilisation of the scheduled time was ${period.utilisationPercent}%, with ${formatDuration(
     totals.breakMinutes
   )} of breaks and ${formatDuration(totals.overtimeMinutes)} of overtime in the same window.\n\n${
     totals.absentCount
@@ -1065,16 +1080,18 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
   }`;
 
   const executiveSummary = singleWorker
-    ? `${name} closed ${totals.analyses} analysed shift(s) between ${range.startDate} and ${range.endDate}, averaging ${top.averageScore}% overall performance and ${top.averageAdherence}% schedule adherence. ${formatDuration(
-        top.workedMinutes
-      )} of work was recorded against ${formatDuration(top.scheduledMinutes)} scheduled, with ${formatDuration(
+    ? `${name} closed ${totals.analyses} analysed shift(s) between ${range.startDate} and ${range.endDate}, averaging ${top.averageScore}% overall performance and ${top.averageAdherence}% schedule adherence. Recorded work covered ${describeWorkedShare(
+        top.workedMinutes,
+        top.scheduledMinutes
+      )}, with ${formatDuration(
         top.overtimeMinutes
       )} of overtime and ${totals.absentCount} absence(s).\n\n${performanceSection.split("\n\n")[1]}\n\n${attendanceSection.split("\n\n")[1]}\n\nThe screen evidence covers ${period.screen.blocks} narrated window(s) across ${period.screen.narratedShifts} shift(s)${
         apps.length ? `, dominated by ${apps.slice(0, 3).join(", ")}` : ""
       }. ${story.length ? "The chronological account in the screen story section sets out how the work unfolded." : "No screen narration was available, so the report does not speculate about on-screen work."}`
-    : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} workers produced ${totals.analyses} analysed shifts and ${formatDuration(
-        totals.workedMinutes
-      )} of recorded work. Average performance was ${totals.averageScore}% with ${totals.averageAdherence}% schedule adherence.\n\n${performanceSection.split("\n\n")[1]}\n\n${attendanceSection.split("\n\n")[0]}\n\nScreen evidence covered ${period.screen.blocks} windows across ${period.screen.narratedShifts} shift(s)${
+    : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} workers produced ${totals.analyses} analysed shifts; recorded work covered ${describeWorkedShare(
+        totals.workedMinutes,
+        totals.scheduledMinutes
+      )}. Average performance was ${totals.averageScore}% with ${totals.averageAdherence}% schedule adherence.\n\n${performanceSection.split("\n\n")[1]}\n\n${attendanceSection.split("\n\n")[0]}\n\nScreen evidence covered ${period.screen.blocks} windows across ${period.screen.narratedShifts} shift(s)${
         apps.length ? `, with ${apps.slice(0, 3).join(", ")} the most frequent applications` : ""
       }.`;
 
@@ -1083,12 +1100,14 @@ export const buildFallbackPeriodReport = (context: AggregateContext): PeriodNarr
       ? `${name}: ${totals.averageScore}% average performance across ${totals.analyses} analysed shift(s)`
       : `${totals.averageScore}% average performance across ${totals.analyses} analysed shift(s)`,
     summary: singleWorker
-      ? `Between ${range.startDate} and ${range.endDate}, ${name} completed ${totals.analyses} analysed shift(s) with an average performance score of ${totals.averageScore}% and an average adherence of ${totals.averageAdherence}%. A combined ${formatDuration(
-          totals.workedMinutes
-        )} of work was recorded${totals.absentCount ? `, alongside ${totals.absentCount} absent shift(s)` : ""}.`
-      : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} worker(s) generated ${totals.analyses} analysed shifts with an average performance score of ${totals.averageScore}% and an average adherence of ${totals.averageAdherence}%. A combined ${formatDuration(
-          totals.workedMinutes
-        )} of work was recorded${totals.absentCount ? `, alongside ${totals.absentCount} absent shift(s)` : ""}.`,
+      ? `Between ${range.startDate} and ${range.endDate}, ${name} completed ${totals.analyses} analysed shift(s) with an average performance score of ${totals.averageScore}% and an average adherence of ${totals.averageAdherence}%. Recorded work covered ${describeWorkedShare(
+          totals.workedMinutes,
+          totals.scheduledMinutes
+        )}${totals.absentCount ? `, alongside ${totals.absentCount} absent shift(s)` : ""}.`
+      : `Between ${range.startDate} and ${range.endDate}, ${totals.workers} worker(s) generated ${totals.analyses} analysed shifts with an average performance score of ${totals.averageScore}% and an average adherence of ${totals.averageAdherence}%. Recorded work covered ${describeWorkedShare(
+          totals.workedMinutes,
+          totals.scheduledMinutes
+        )}${totals.absentCount ? `, alongside ${totals.absentCount} absent shift(s)` : ""}.`,
     executiveSummary,
     verdict: singleWorker
       ? `${name}'s period is ${top.averageScore >= 80 ? "strong and should be continued" : top.averageScore >= 70 ? "steady with a clear improvement path" : "below the comfort line and needs an improvement plan"}. ${concerns[0] || "No material concerns were recorded."}`
@@ -1139,9 +1158,10 @@ const enrichPeriodSections = (
       }`
     : "There are no analysed shifts in this range, so no performance distribution can be described.";
 
-  const attendanceExtra = `Utilisation of ${period.utilisationPercent}% means ${formatDuration(
-    totals.workedMinutes
-  )} of work against ${formatDuration(totals.scheduledMinutes)} scheduled. ${totals.absentCount} absence(s) and ${
+  const attendanceExtra = `Utilisation of ${period.utilisationPercent}% means recorded work covered ${describeWorkedShare(
+    totals.workedMinutes,
+    totals.scheduledMinutes
+  )}. ${totals.absentCount} absence(s) and ${
     totals.lateShifts
   } late start(s) account for most of the shortfall; breaks account for ${formatDuration(
     totals.breakMinutes

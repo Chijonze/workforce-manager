@@ -33,6 +33,7 @@ import type {
 } from "@/types/workforce";
 import { dateKeyFromParts, londonDateParts } from "@/components/shared";
 import { formatMinutes } from "@/lib/charts";
+import { workedCoverageLabel } from "@/lib/analysis";
 import { BarChart, PieChart, ScoreDonut } from "@/components/charts/Charts";
 import {
   AIAnalysisPDF,
@@ -1081,7 +1082,10 @@ export default function AiAnalysisPage() {
                 <div className="metric"><span>Shifts analysed</span><strong>{aggregate.totals.analyses}</strong></div>
                 <div className="metric"><span>Average score</span><strong>{aggregate.totals.averageScore}%</strong></div>
                 <div className="metric"><span>Avg adherence</span><strong>{aggregate.totals.averageAdherence}%</strong></div>
-                <div className="metric"><span>Worked time</span><strong>{formatMinutes(aggregate.totals.workedMinutes)}</strong></div>
+                <div className="metric">
+                  <span>Time on schedule</span>
+                  <strong>{workedCoverageLabel(aggregate.totals.workedMinutes, aggregate.totals.scheduledMinutes)}</strong>
+                </div>
                 <div className="metric"><span>Absent shifts</span><strong>{aggregate.totals.absentCount}</strong></div>
               </section>
 
@@ -1342,7 +1346,7 @@ export default function AiAnalysisPage() {
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
-                      <tr><th>Worker</th><th>Shifts</th><th>Absent</th><th>Avg score</th><th>Adherence</th><th>Worked</th><th>Screen windows</th></tr>
+                      <tr><th>Worker</th><th>Shifts</th><th>Absent</th><th>Avg score</th><th>Adherence</th><th>Screen windows</th></tr>
                     </thead>
                     <tbody>
                       {aggregate.rows.map((row) => (
@@ -1352,7 +1356,6 @@ export default function AiAnalysisPage() {
                           <td>{row.absentCount}</td>
                           <td>{row.averageScore}%</td>
                           <td>{row.averageAdherence}%</td>
-                          <td>{formatMinutes(row.workedMinutes)}</td>
                           <td>{row.screenBlocks}</td>
                         </tr>
                       ))}

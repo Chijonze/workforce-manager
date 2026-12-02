@@ -1,6 +1,6 @@
 import { Document, Image, Page, StyleSheet, Text, View } from "@react-pdf/renderer";
 import { BarChartSvg, DonutChart, Paragraphs } from "@/components/AIAnalysisPDF";
-import { formatMinutes } from "@/lib/charts";
+import { workedCoverageLabel } from "@/lib/analysis";
 import type { AggregateAnalysis, AggregateWorkerRow } from "@/types/workforce";
 
 // Branded PDF export for the aggregate period report — the longest artefact the
@@ -124,9 +124,6 @@ const styles = StyleSheet.create({
   tableRow: { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: line, paddingVertical: 4 },
   cell: { fontSize: 8.5, paddingHorizontal: 4 },
   cellBold: { fontFamily: "Helvetica-Bold" },
-  colWorker: { width: "28%" },
-  colNumber: { width: "12%", textAlign: "center" },
-  colWide: { width: "24%", textAlign: "center" },
   workerCard: { borderWidth: 1, borderColor: line, borderRadius: 4, padding: 9, marginBottom: 9 },
   workerHead: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 4 },
   workerName: { fontFamily: "Helvetica-Bold", fontSize: 11, color: black },
@@ -202,7 +199,7 @@ export function AggregateAnalysisPDF({ data }: { data: AggregatePdfData }) {
   const kpis = [
     { label: "Workers", value: `${t.workers}` },
     { label: "Shifts analysed", value: `${t.analyses}` },
-    { label: "Worked time", value: formatMinutes(t.workedMinutes) },
+    { label: "Time on schedule", value: workedCoverageLabel(t.workedMinutes, t.scheduledMinutes) },
     { label: "Avg adherence", value: `${t.averageAdherence}%` },
     { label: "Absent shifts", value: `${t.absentCount}` },
     { label: "Avg shift score", value: t.analyses ? `${Math.round(t.averageScore)}%` : "—" },
@@ -417,21 +414,19 @@ export function AggregateAnalysisPDF({ data }: { data: AggregatePdfData }) {
                 unit="%"
               />
               <View style={styles.tableHeader}>
-                <Text style={[styles.cell, styles.colWorker, { fontFamily: "Helvetica-Bold" }]}>Worker</Text>
-                <Text style={[styles.cell, styles.colNumber, { fontFamily: "Helvetica-Bold" }]}>Shifts</Text>
-                <Text style={[styles.cell, styles.colNumber, { fontFamily: "Helvetica-Bold" }]}>Absent</Text>
-                <Text style={[styles.cell, styles.colNumber, { fontFamily: "Helvetica-Bold" }]}>Avg score</Text>
-                <Text style={[styles.cell, styles.colNumber, { fontFamily: "Helvetica-Bold" }]}>Adherence</Text>
-                <Text style={[styles.cell, styles.colWide, { fontFamily: "Helvetica-Bold" }]}>Worked</Text>
+                <Text style={[styles.cell, { width: "36%" }, { fontFamily: "Helvetica-Bold" }]}>Worker</Text>
+                <Text style={[styles.cell, { width: "16%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Shifts</Text>
+                <Text style={[styles.cell, { width: "16%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Absent</Text>
+                <Text style={[styles.cell, { width: "16%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Avg score</Text>
+                <Text style={[styles.cell, { width: "16%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Adherence</Text>
               </View>
               {rows.map((row, index) => (
                 <View key={row.userId} style={[styles.tableRow, index % 2 === 1 ? { backgroundColor: "#F7FAF9" } : {}]}>
-                  <Text style={[styles.cell, styles.colWorker, styles.cellBold]}>{row.name}</Text>
-                  <Text style={[styles.cell, styles.colNumber]}>{row.shiftCount}</Text>
-                  <Text style={[styles.cell, styles.colNumber]}>{row.absentCount}</Text>
-                  <Text style={[styles.cell, styles.colNumber]}>{row.averageScore}%</Text>
-                  <Text style={[styles.cell, styles.colNumber]}>{row.averageAdherence}%</Text>
-                  <Text style={[styles.cell, styles.colWide]}>{formatMinutes(row.workedMinutes)}</Text>
+                  <Text style={[styles.cell, { width: "36%" }, styles.cellBold]}>{row.name}</Text>
+                  <Text style={[styles.cell, { width: "16%", textAlign: "center" }]}>{row.shiftCount}</Text>
+                  <Text style={[styles.cell, { width: "16%", textAlign: "center" }]}>{row.absentCount}</Text>
+                  <Text style={[styles.cell, { width: "16%", textAlign: "center" }]}>{row.averageScore}%</Text>
+                  <Text style={[styles.cell, { width: "16%", textAlign: "center" }]}>{row.averageAdherence}%</Text>
                 </View>
               ))}
             </View>
@@ -454,11 +449,10 @@ export function AggregateAnalysisPDF({ data }: { data: AggregatePdfData }) {
                   <View style={styles.workerKpi}><Text style={styles.workerKpiValue}>{row.averageAdherence}%</Text><Text style={styles.workerKpiLabel}>Adherence</Text></View>
                   <View style={styles.workerKpi}><Text style={styles.workerKpiValue}>{row.shiftCount}</Text><Text style={styles.workerKpiLabel}>Shifts</Text></View>
                   <View style={styles.workerKpi}><Text style={styles.workerKpiValue}>{row.absentCount}</Text><Text style={styles.workerKpiLabel}>Absent</Text></View>
-                  <View style={styles.workerKpi}><Text style={styles.workerKpiValue}>{formatMinutes(row.workedMinutes)}</Text><Text style={styles.workerKpiLabel}>Worked</Text></View>
                   <View style={styles.workerKpi}><Text style={styles.workerKpiValue}>{row.screenBlocks}</Text><Text style={styles.workerKpiLabel}>Screen windows</Text></View>
                 </View>
                 <Text style={styles.workerText}>
-                  {note?.summary || `${row.name} averaged ${row.averageScore}% across ${row.shiftCount} analysed shift(s), with ${formatMinutes(row.workedMinutes)} of recorded work.`}
+                  {note?.summary || `${row.name} averaged ${row.averageScore}% across ${row.shiftCount} analysed shift(s).`}
                 </Text>
                 {note?.strengths?.length ? (
                   <View>
@@ -602,21 +596,19 @@ export function AggregateAnalysisPDF({ data }: { data: AggregatePdfData }) {
             <View break>
               <SectionHeading>SHIFT LOG</SectionHeading>
               <View style={styles.tableHeader}>
-                <Text style={[styles.cell, { width: "14%" }, { fontFamily: "Helvetica-Bold" }]}>Date</Text>
-                <Text style={[styles.cell, { width: "30%" }, { fontFamily: "Helvetica-Bold" }]}>Worker</Text>
-                <Text style={[styles.cell, { width: "10%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Score</Text>
-                <Text style={[styles.cell, { width: "18%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Worked</Text>
-                <Text style={[styles.cell, { width: "14%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Starts</Text>
-                <Text style={[styles.cell, { width: "14%", textAlign: "right" }, { fontFamily: "Helvetica-Bold" }]}>Close</Text>
+                <Text style={[styles.cell, { width: "16%" }, { fontFamily: "Helvetica-Bold" }]}>Date</Text>
+                <Text style={[styles.cell, { width: "34%" }, { fontFamily: "Helvetica-Bold" }]}>Worker</Text>
+                <Text style={[styles.cell, { width: "14%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Score</Text>
+                <Text style={[styles.cell, { width: "18%", textAlign: "center" }, { fontFamily: "Helvetica-Bold" }]}>Starts</Text>
+                <Text style={[styles.cell, { width: "18%", textAlign: "right" }, { fontFamily: "Helvetica-Bold" }]}>Close</Text>
               </View>
               {shifts.slice(0, 24).map((shift, index) => (
                 <View key={shift.shiftId} style={[styles.tableRow, index % 2 === 1 ? { backgroundColor: "#F7FAF9" } : {}]}>
-                  <Text style={[styles.cell, { width: "14%" }]}>{shortDate(shift.date)}</Text>
-                  <Text style={[styles.cell, { width: "30%" }]}>{shift.worker}</Text>
-                  <Text style={[styles.cell, { width: "10%", textAlign: "center" }, styles.cellBold]}>{shift.score}%</Text>
-                  <Text style={[styles.cell, { width: "18%", textAlign: "center" }]}>{formatMinutes(shift.workedMinutes)}</Text>
-                  <Text style={[styles.cell, { width: "14%", textAlign: "center" }]}>{activityLabel(shift.attendance)}</Text>
-                  <Text style={[styles.cell, { width: "14%", textAlign: "right" }]}>{closureLabel(shift.closure)}</Text>
+                  <Text style={[styles.cell, { width: "16%" }]}>{shortDate(shift.date)}</Text>
+                  <Text style={[styles.cell, { width: "34%" }]}>{shift.worker}</Text>
+                  <Text style={[styles.cell, { width: "14%", textAlign: "center" }, styles.cellBold]}>{shift.score}%</Text>
+                  <Text style={[styles.cell, { width: "18%", textAlign: "center" }]}>{activityLabel(shift.attendance)}</Text>
+                  <Text style={[styles.cell, { width: "18%", textAlign: "right" }]}>{closureLabel(shift.closure)}</Text>
                 </View>
               ))}
               {shifts.length > 24 && (
