@@ -15,7 +15,12 @@ import {
   type MonitoringHandle,
   type MonitoringStats,
 } from "@/lib/monitoring";
-import { DashboardShell, navGroupsForRole, type SectionKey } from "@/components/DashboardShell";
+import {
+  DashboardShell,
+  hasScreenMonitorAccess,
+  navGroupsForRole,
+  type SectionKey,
+} from "@/components/DashboardShell";
 import {
   ToastStack,
   formatRole,
@@ -33,6 +38,7 @@ import { ScheduleSummary, AssignedSchedules } from "@/components/panels/Schedule
 import {
   AdminOverviewPanel,
   HiringManagerAgentAllocationPanel,
+  ScreenMonitorAccessPanel,
   UserAccountsPanel,
 } from "@/components/panels/AdminPanels";
 import {
@@ -182,6 +188,10 @@ export default function Home() {
   const [monitoringAgentId, setMonitoringAgentId] = useState("");
   const [monitoringStats, setMonitoringStats] = useState<MonitoringStats | null>(null);
 
+  // Role whose landing section has already been chosen. Grant changes re-run
+  // the section effect without being a first visit, so they must not move a
+  // worker off the section they are using.
+  const resolvedRoleRef = useRef<User["role"] | null>(null);
   const monitorSocketRef = useRef<WebSocket | null>(null);
   const monitorPresenceSocketRef = useRef<WebSocket | null>(null);
   const monitorCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -203,6 +213,10 @@ export default function Home() {
   const isSupervisor = user?.role === "supervisor";
   const userRole = user?.role;
   const canMonitorWorkforce = isAdmin || isSupervisor;
+  // A worker an admin granted screen monitoring access gets the same live view,
+  // scoped to the workers that admin ticked for them.
+  const hasMonitorAccess = hasScreenMonitorAccess(user);
+  const canUseScreenMonitor = canMonitorWorkforce || hasMonitorAccess;
   const currentShiftId = activeShift?.shift._id;
   const currentActivity = getActivityFromEvent(activeShift?.currentState);
   const currentState = activityOptions.find((item) => item.value === currentActivity)?.label || "Offline";
@@ -269,9 +283,15 @@ export default function Home() {
   }, [currentActivity]);
 
   useEffect(() => {
-    if (!userRole) return;
+    if (!userRole) {
+      resolvedRoleRef.current = null;
+      return;
+    }
 
-    const groups = navGroupsForRole(userRole);
+    const roleChanged = resolvedRoleRef.current !== userRole;
+    resolvedRoleRef.current = userRole;
+
+    const groups = navGroupsForRole(userRole, hasMonitorAccess);
     const allowed = new Set(
       groups
         .flatMap((group) => group.items)
@@ -301,11 +321,23 @@ export default function Home() {
       return;
     }
 
+    // The effect re-runs when a grant changes; that is not a first visit and
+    // must not throw a worker back to the landing section.
+    if (!roleChanged) return;
+
     const first = groups[0]?.items[0]?.key;
     if (first && !String(first).startsWith("link:")) {
       setActiveSection(first as SectionKey);
     }
-  }, [userRole]);
+  }, [userRole, hasMonitorAccess]);
+
+  // A grant can be withdrawn while the dashboard is open; never leave the
+  // revoked worker parked on a monitor section they can no longer use.
+  useEffect(() => {
+    if (!user || activeSection !== "screen-monitor" || canUseScreenMonitor) return;
+
+    setActiveSection(user.role === "agent" ? "my-shift" : "overview");
+  }, [activeSection, canUseScreenMonitor, user]);
 
   useEffect(() => {
     if (user?.role === "supervisor") {
@@ -313,9 +345,10 @@ export default function Home() {
     }
   }, [user]);
 
-  // Presence socket: admins and supervisors see which agents are online.
+  // Presence socket: admins, hiring managers, and granted workers see which of
+  // their visible agents are online.
   useEffect(() => {
-    if (!token || !canMonitorWorkforce || !user?._id) {
+    if (!token || !canUseScreenMonitor || !user?._id) {
       monitorPresenceSocketRef.current?.close();
       monitorPresenceSocketRef.current = null;
       setScreenMonitorEmployees([]);
@@ -333,10 +366,20 @@ export default function Home() {
 
     socket.onmessage = (event) => {
       try {
-        const message = JSON.parse(String(event.data)) as ScreenMonitorPresence;
+        const message = JSON.parse(String(event.data)) as
+          | ScreenMonitorPresence
+          | { type?: string; event?: string };
+
+        // The admin changed this account's grant: re-read it so the monitor
+        // section appears or disappears without a reload.
+        if (message.type === "access") {
+          void refreshSessionUser();
+          return;
+        }
+
         if (message.type !== "presence") return;
 
-        const monitorEmployees = getMonitorEmployees(message);
+        const monitorEmployees = getMonitorEmployees(message as ScreenMonitorPresence);
         setScreenMonitorEmployees(monitorEmployees);
         setSelectedMonitorId((current) => selectAvailableMonitorId(current, monitorEmployees));
       } catch {
@@ -356,7 +399,7 @@ export default function Home() {
         monitorPresenceSocketRef.current = null;
       }
     };
-  }, [canMonitorWorkforce, token, user?._id]);
+  }, [canUseScreenMonitor, token, user?._id]);
 
   // Admins and hiring managers keep presence and worker statuses fresh with a
   // light poll; only hiring managers also refresh the overview table here.
@@ -499,6 +542,19 @@ export default function Home() {
       await refreshWorkspace(authToken, currentUser);
       return currentUser;
     });
+  }
+
+  // Re-reads the signed-in account so a grant changed by an admin is reflected
+  // in the navigation without a full page reload.
+  async function refreshSessionUser() {
+    if (!token) return;
+
+    try {
+      const currentUser = await apiRequest<User>("/api/auth/me", { token });
+      setUser(currentUser);
+    } catch {
+      // A transient failure only delays the nav update; no action is needed.
+    }
   }
 
   async function refreshWorkspace(authToken = token, currentUser = user) {
@@ -811,6 +867,19 @@ export default function Home() {
       });
       await refreshWorkspace();
     }, `${manager.name}'s agents updated`);
+  }
+
+  async function saveScreenMonitorAccess(watcher: User, access: boolean, agentIds: string[]) {
+    if (!token || !isAdmin) return;
+
+    await runAction(async () => {
+      await apiRequest<User>(`/api/auth/users/${watcher._id}/screen-monitor-access`, {
+        method: "PUT",
+        token,
+        body: { access, agentIds },
+      });
+      await refreshWorkspace();
+    }, `${watcher.name}'s screen monitoring access updated`);
   }
 
   async function updateAgentMonitorId(agent: User, monitorId: string) {
@@ -1226,6 +1295,22 @@ export default function Home() {
           return;
         }
 
+        if (message.type === "access" && message.event === "revoked") {
+          // The admin removed this account's grant while the live view was open.
+          notify("error", "Your screen monitoring access was revoked by an admin");
+          stopScreenMonitor();
+          void refreshSessionUser();
+          return;
+        }
+
+        if (message.event === "access_revoked") {
+          // One watched worker was removed from this account's list mid-stream.
+          notify("error", "A worker was removed from your monitoring list — live view closed");
+          stopScreenMonitor();
+          void refreshSessionUser();
+          return;
+        }
+
         if (message.event === "employee_offline") {
           // The agent dropped its socket but usually reconnects within seconds,
           // and the relay asks it to resume streaming automatically. Keep the
@@ -1333,6 +1418,11 @@ export default function Home() {
         isSwitching={isSwitchingStream}
         selectedEmployeeId={selectedMonitorId}
         status={monitorStatus}
+        subtitle={
+          hasMonitorAccess && !canMonitorWorkforce
+            ? "Live view of the workers an admin assigned to you"
+            : undefined
+        }
         onChangeEmployee={handleMonitorEmployeeChange}
         onStart={startScreenMonitor}
         onStop={stopScreenMonitor}
@@ -1445,6 +1535,25 @@ export default function Home() {
         );
 
       case "screen-monitor":
+        if (!canUseScreenMonitor) {
+          return (
+            <section className="panel">
+              <div className="panel-header">
+                <div className="panel-title">
+                  <UserRound size={20} />
+                  <div>
+                    <h2>Screen Monitoring</h2>
+                    <p className="panel-subtitle">This area is not enabled for your account.</p>
+                  </div>
+                </div>
+              </div>
+              <p className="muted">
+                Ask an administrator to grant screen monitoring access and assign the workers you
+                should be able to watch.
+              </p>
+            </section>
+          );
+        }
         return screenMonitorPanel;
 
       case "activity-monitoring":
@@ -1476,6 +1585,11 @@ export default function Home() {
               loading={loading}
               users={users}
               onAssignAgents={assignAgentsToManager}
+            />
+            <ScreenMonitorAccessPanel
+              loading={loading}
+              users={users}
+              onSaveAccess={saveScreenMonitorAccess}
             />
             <UserAccountsPanel
               currentUserId={user._id}

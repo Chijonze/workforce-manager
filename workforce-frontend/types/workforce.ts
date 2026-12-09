@@ -12,6 +12,10 @@ export type User = {
   accountStatus?: "pending" | "approved";
   mfaEnabled?: boolean;
   assignedAgentIds?: string[];
+  // Admin-granted permission for a worker to watch other workers' screens.
+  // monitorableAgentIds is the exact set an admin ticked for them.
+  screenMonitorAccess?: boolean;
+  monitorableAgentIds?: string[];
 };
 
 export type ScheduleType = "time_managed" | "fluid";

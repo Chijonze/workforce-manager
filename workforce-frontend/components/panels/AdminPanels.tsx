@@ -5,12 +5,16 @@ import Link from "next/link";
 import {
   BadgeCheck,
   BarChart3,
+  Check,
   CheckCircle2,
   Download,
+  Monitor,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
   UserRound,
+  X,
 } from "lucide-react";
 import type { AdminOverview, User } from "@/types/workforce";
 import { formatDate } from "@/lib/api";
@@ -470,6 +474,371 @@ export function UserAccountsPanel({
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function initialsForName(name: string) {
+  const initials = String(name || "")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("");
+
+  return initials || "?";
+}
+
+// Identity of the stored grant, used to reset the draft after a save or when
+// the admin switches to another worker.
+function grantKeyOf(user: User | null) {
+  if (!user) return "";
+  const ids = (user.monitorableAgentIds || []).map(String).sort();
+
+  return `${user._id}:${user.screenMonitorAccess ? 1 : 0}:${ids.join(",")}`;
+}
+
+export function ScreenMonitorAccessPanel({
+  loading,
+  onSaveAccess,
+  users,
+}: {
+  loading: boolean;
+  users: User[];
+  onSaveAccess: (watcher: User, access: boolean, agentIds: string[]) => Promise<void> | void;
+}) {
+  const agents = useMemo(() => users.filter((member) => member.role === "agent"), [users]);
+  const [selectedId, setSelectedId] = useState("");
+  const [draft, setDraft] = useState<{ access: boolean; agentIds: string[] }>({
+    access: false,
+    agentIds: [],
+  });
+  const [watcherQuery, setWatcherQuery] = useState("");
+  const [workerQuery, setWorkerQuery] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const selected = agents.find((member) => member._id === selectedId) || null;
+  const storedKey = grantKeyOf(selected);
+  const storedAccess = Boolean(selected?.screenMonitorAccess);
+  const storedIdsKey = (selected?.monitorableAgentIds || []).map(String).sort().join(",");
+
+  useEffect(() => {
+    setSelectedId((current) =>
+      agents.some((member) => member._id === current) ? current : agents[0]?._id || ""
+    );
+  }, [agents]);
+
+  useEffect(() => {
+    setDraft({
+      access: storedAccess,
+      agentIds: (selected?.monitorableAgentIds || []).map(String),
+    });
+    setWorkerQuery("");
+    // The grant key already encodes the identity, permission, and worker set.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storedKey]);
+
+  const busy = loading || saving;
+  const watcherTerm = watcherQuery.trim().toLowerCase();
+  const workerTerm = workerQuery.trim().toLowerCase();
+
+  const visibleWatchers = watcherTerm
+    ? agents.filter((member) =>
+        `${member.name} ${member.email}`.toLowerCase().includes(watcherTerm)
+      )
+    : agents;
+
+  // A worker cannot be told to watch their own screen.
+  const assignableWorkers = useMemo(
+    () => agents.filter((member) => member._id !== selected?._id),
+    [agents, selected?._id]
+  );
+
+  const visibleWorkers = workerTerm
+    ? assignableWorkers.filter((member) =>
+        `${member.name} ${member.email}`.toLowerCase().includes(workerTerm)
+      )
+    : assignableWorkers;
+
+  const draftKey = [...draft.agentIds].sort().join(",");
+  const dirty = Boolean(selected) && (draft.access !== storedAccess || draftKey !== storedIdsKey);
+  const grantedCount = agents.filter((member) => member.screenMonitorAccess).length;
+
+  function toggleWorker(workerId: string) {
+    setDraft((current) => ({
+      ...current,
+      agentIds: current.agentIds.includes(workerId)
+        ? current.agentIds.filter((id) => id !== workerId)
+        : [...current.agentIds, workerId],
+    }));
+  }
+
+  function selectAllVisibleWorkers() {
+    setDraft((current) => ({
+      ...current,
+      agentIds: [...new Set([...current.agentIds, ...visibleWorkers.map((member) => member._id)])],
+    }));
+  }
+
+  function clearSelectedWorkers() {
+    setDraft((current) => ({ ...current, agentIds: [] }));
+  }
+
+  function discardChanges() {
+    setDraft({ access: storedAccess, agentIds: (selected?.monitorableAgentIds || []).map(String) });
+  }
+
+  async function saveAccess() {
+    if (!selected || !dirty || busy) return;
+
+    setSaving(true);
+    try {
+      await onSaveAccess(selected, draft.access, draft.agentIds);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="panel monitor-access-panel">
+      <div className="panel-header">
+        <div className="panel-title">
+          <Monitor size={20} />
+          <div>
+            <h2>Screen Monitoring Access</h2>
+            <p className="panel-subtitle">
+              Let a worker watch the screens of the workers you pick for them.
+            </p>
+          </div>
+        </div>
+        <div className="monitor-access-header-actions">
+          <span className={`monitor-access-badge ${grantedCount ? "is-active" : ""}`}>
+            <ShieldCheck size={14} />
+            {grantedCount} of {agents.length} granted
+          </span>
+        </div>
+      </div>
+
+      {!agents.length ? (
+        <div className="access-empty">
+          <UserRound size={20} />
+          <strong>No worker accounts yet</strong>
+          <span>Worker accounts appear here once they register.</span>
+        </div>
+      ) : (
+        <div className="monitor-access-layout">
+          <div className="access-column watcher-column">
+            <div className="access-column-head">
+              <div>
+                <h3>Workers</h3>
+                <span className="access-column-hint">Pick who may watch screens</span>
+              </div>
+              <span className="access-count">{visibleWatchers.length}</span>
+            </div>
+
+            <label className="access-search">
+              <Search aria-hidden="true" size={15} />
+              <input
+                aria-label="Search worker accounts"
+                disabled={busy}
+                placeholder="Search workers"
+                type="search"
+                value={watcherQuery}
+                onChange={(event) => setWatcherQuery(event.target.value)}
+              />
+            </label>
+
+            <ul className="watcher-list">
+              {visibleWatchers.map((member) => {
+                const isSelected = member._id === selectedId;
+                const watchedCount = member.monitorableAgentIds?.length || 0;
+
+                return (
+                  <li key={member._id}>
+                    <button
+                      aria-pressed={isSelected}
+                      className={`watcher-row ${isSelected ? "is-selected" : ""}`}
+                      disabled={busy}
+                      type="button"
+                      onClick={() => setSelectedId(member._id)}
+                    >
+                      <span aria-hidden="true" className="watcher-avatar">
+                        {initialsForName(member.name)}
+                      </span>
+                      <span className="watcher-copy">
+                        <strong>{member.name}</strong>
+                        <small>{member.email}</small>
+                      </span>
+                      <span
+                        className={`watcher-state ${member.screenMonitorAccess ? "is-on" : ""}`}
+                      >
+                        {member.screenMonitorAccess
+                          ? `${watchedCount} worker${watchedCount === 1 ? "" : "s"}`
+                          : "No access"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+              {!visibleWatchers.length && (
+                <li className="access-empty compact">
+                  <span>No worker matches “{watcherQuery.trim()}”.</span>
+                </li>
+              )}
+            </ul>
+          </div>
+
+          <div className="access-column scope-column">
+            {selected ? (
+              <>
+                <div className="scope-head">
+                  <div className="scope-identity">
+                    <span aria-hidden="true" className="watcher-avatar large">
+                      {initialsForName(selected.name)}
+                    </span>
+                    <div>
+                      <h3>{selected.name}</h3>
+                      <span className="muted">{selected.email}</span>
+                    </div>
+                  </div>
+
+                  <label className="access-switch">
+                    <input
+                      checked={draft.access}
+                      disabled={busy}
+                      type="checkbox"
+                      onChange={(event) =>
+                        setDraft((current) => ({ ...current, access: event.target.checked }))
+                      }
+                    />
+                    <span aria-hidden="true" className="access-switch-track">
+                      <span className="access-switch-thumb" />
+                    </span>
+                    <span className="access-switch-label">
+                      {draft.access ? "Monitoring on" : "No access"}
+                    </span>
+                  </label>
+                </div>
+
+                <div className={`scope-body ${draft.access ? "" : "is-muted"}`}>
+                  <div className="scope-toolbar">
+                    <label className="access-search">
+                      <Search aria-hidden="true" size={15} />
+                      <input
+                        aria-label="Search assignable workers"
+                        disabled={busy || !draft.access}
+                        placeholder="Search workers to assign"
+                        type="search"
+                        value={workerQuery}
+                        onChange={(event) => setWorkerQuery(event.target.value)}
+                      />
+                    </label>
+                    <div className="scope-bulk-actions">
+                      <button
+                        className="button secondary compact"
+                        disabled={busy || !draft.access || !visibleWorkers.length}
+                        type="button"
+                        onClick={selectAllVisibleWorkers}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        className="button secondary compact"
+                        disabled={busy || !draft.agentIds.length}
+                        type="button"
+                        onClick={clearSelectedWorkers}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  {visibleWorkers.length ? (
+                    <div aria-label="Workers this account may monitor" className="worker-grid" role="group">
+                      {visibleWorkers.map((worker) => {
+                        const checked = draft.agentIds.includes(worker._id);
+
+                        return (
+                          <button
+                            aria-checked={checked}
+                            className={`worker-card ${checked ? "is-checked" : ""}`}
+                            disabled={busy || !draft.access}
+                            key={worker._id}
+                            role="checkbox"
+                            type="button"
+                            onClick={() => toggleWorker(worker._id)}
+                          >
+                            <span aria-hidden="true" className="worker-avatar">
+                              {initialsForName(worker.name)}
+                            </span>
+                            <span className="worker-copy">
+                              <strong>{worker.name}</strong>
+                              <small>{worker.email}</small>
+                            </span>
+                            <span aria-hidden="true" className="worker-check">
+                              {checked ? <Check size={14} /> : null}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="access-empty compact">
+                      <span>
+                        {assignableWorkers.length
+                          ? `No worker matches “${workerQuery.trim()}”.`
+                          : "There is no other worker account to assign yet."}
+                      </span>
+                    </p>
+                  )}
+
+                  {draft.access && !draft.agentIds.length && (
+                    <p className="scope-hint">
+                      <Monitor size={14} />
+                      No workers selected yet — this worker would open an empty monitor.
+                    </p>
+                  )}
+                </div>
+
+                <div className="access-footer">
+                  <span className="access-summary">
+                    {draft.access
+                      ? `${draft.agentIds.length} of ${assignableWorkers.length} workers selected`
+                      : "Live screen monitor stays hidden for this worker"}
+                    {dirty && <em className="access-dirty">Unsaved changes</em>}
+                  </span>
+                  <div className="review-actions">
+                    <button
+                      className="button secondary"
+                      disabled={!dirty || busy}
+                      type="button"
+                      onClick={discardChanges}
+                    >
+                      <X size={16} />
+                      Discard
+                    </button>
+                    <button
+                      className="button"
+                      disabled={!dirty || busy}
+                      type="button"
+                      onClick={() => void saveAccess()}
+                    >
+                      <Check size={16} />
+                      {saving ? "Saving…" : "Save access"}
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="access-empty">
+                <Monitor size={20} />
+                <strong>Select a worker</strong>
+                <span>Choose a worker on the left to grant or change screen monitoring access.</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

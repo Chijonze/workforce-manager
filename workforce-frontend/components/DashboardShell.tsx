@@ -53,7 +53,22 @@ export type NavGroup = {
   items: NavItem[];
 };
 
-export function navGroupsForRole(role: User["role"]): NavGroup[] {
+export type ScreenMonitorAccessSubject = Pick<
+  User,
+  "role" | "screenMonitorAccess" | "monitorableAgentIds"
+>;
+
+// Only a worker an admin has granted the permission sees the live monitor.
+// The grant is independent of the role, so an agent keeps every other agent
+// capability and simply gains one monitoring section.
+export function hasScreenMonitorAccess(user: ScreenMonitorAccessSubject | null | undefined) {
+  return Boolean(user && user.role === "agent" && user.screenMonitorAccess);
+}
+
+export function navGroupsForRole(
+  role: User["role"],
+  hasMonitorAccess = false
+): NavGroup[] {
   if (role === "admin") {
     return [
       {
@@ -116,7 +131,7 @@ export function navGroupsForRole(role: User["role"]): NavGroup[] {
     ];
   }
 
-  return [
+  const workerNav: NavGroup[] = [
     {
       label: "My Work",
       items: [
@@ -137,6 +152,24 @@ export function navGroupsForRole(role: User["role"]): NavGroup[] {
       ],
     },
   ];
+
+  if (!hasMonitorAccess) return workerNav;
+
+  // Granted workers monitor the workers an admin ticked for them, so the group
+  // is inserted after their own work and before the shared workspace.
+  workerNav.splice(1, 0, {
+    label: "Monitoring",
+    items: [
+      {
+        key: "screen-monitor",
+        label: "Live Screen Monitor",
+        icon: Monitor,
+        description: "Workers assigned to you",
+      },
+    ],
+  });
+
+  return workerNav;
 }
 
 type BottomNavItem = {
@@ -147,7 +180,10 @@ type BottomNavItem = {
 
 // Four primary destinations plus "More" for everything else. Keys map to the
 // existing sections only; no mobile-only screens are introduced.
-export function bottomNavForRole(role: User["role"]): BottomNavItem[] {
+export function bottomNavForRole(
+  role: User["role"],
+  hasMonitorAccess = false
+): BottomNavItem[] {
   if (role === "admin") {
     return [
       { key: "overview", label: "Home", icon: LayoutDashboard },
@@ -162,6 +198,17 @@ export function bottomNavForRole(role: User["role"]): BottomNavItem[] {
       { key: "overview", label: "Team", icon: LayoutDashboard },
       { key: "screen-monitor", label: "Live", icon: Monitor },
       { key: "activity-monitoring", label: "Activity", icon: MousePointer2 },
+      { key: "chat", label: "Chat", icon: MessageSquare },
+    ];
+  }
+
+  if (hasMonitorAccess) {
+    // The monitor is a daily destination for a granted worker, so it takes the
+    // Schedule slot; the schedule stays one tap away under More.
+    return [
+      { key: "my-shift", label: "Shift", icon: Clock3 },
+      { key: "screen-monitor", label: "Live", icon: Monitor },
+      { key: "leave", label: "Leave", icon: ClipboardList },
       { key: "chat", label: "Chat", icon: MessageSquare },
     ];
   }
@@ -185,8 +232,9 @@ type ShellProps = {
 };
 
 export function DashboardShell({ user, activeSection, onNavigate, onRefresh, onLogout, onRequestMfa, children }: ShellProps) {
-  const groups = navGroupsForRole(user.role);
-  const bottomItems = bottomNavForRole(user.role);
+  const hasMonitorAccess = hasScreenMonitorAccess(user);
+  const groups = navGroupsForRole(user.role, hasMonitorAccess);
+  const bottomItems = bottomNavForRole(user.role, hasMonitorAccess);
   const [mobileOpen, setMobileOpen] = useState(false);
   const { mounted: pwaMounted, standalone } = usePwaInstall();
   const activeGroup = groups.find((group) => group.items.some((item) => item.key === activeSection));

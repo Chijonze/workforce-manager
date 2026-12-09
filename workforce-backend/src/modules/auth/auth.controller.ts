@@ -13,9 +13,11 @@ import {
   approveUserAccount,
   updateAssignedAgents,
   updateHiringManagerProfile,
+  updateScreenMonitorAccess as updateScreenMonitorAccessGrant,
   updateUserMonitorId,
 } from "./auth.service";
 import { notifyTelegramLogin } from "../../utils/telegramNotifier";
+import { refreshScreenMonitorAccess } from "../../realtime/screenMonitor";
 
 export const register = async (req: Request, res: Response) => {
   try {
@@ -169,6 +171,25 @@ export const approveUser = async (req: Request, res: Response) => {
 export const assignAgents = async (req: Request, res: Response) => {
   try {
     const user = await updateAssignedAgents(String(req.params.userId), req.body.agentIds || []);
+
+    res.status(200).json(user);
+  } catch (error: any) {
+    res.status(400).json({ message: error.message });
+  }
+};
+
+export const updateMonitorAccess = async (req: Request, res: Response) => {
+  try {
+    const targetUserId = String(req.params.userId);
+    const user = await updateScreenMonitorAccessGrant(
+      targetUserId,
+      Boolean(req.body.access),
+      req.body.agentIds || []
+    );
+
+    // A grant that shrinks or disappears must stop a stream that is already
+    // running, not wait for the next watchdog tick.
+    refreshScreenMonitorAccess(targetUserId);
 
     res.status(200).json(user);
   } catch (error: any) {

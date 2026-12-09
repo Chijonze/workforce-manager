@@ -144,7 +144,7 @@ export const logoutUser = async (userId: string) => {
 };
 
 export const getUsers = async () => {
-  return await User.find().select("_id name email organizationName organizationAddress companyNumber monitorId role accountStatus mfaEnabled assignedAgentIds createdAt").sort({
+  return await User.find().select("_id name email organizationName organizationAddress companyNumber monitorId role accountStatus mfaEnabled assignedAgentIds screenMonitorAccess monitorableAgentIds createdAt").sort({
     name: 1,
   });
 };
@@ -197,6 +197,40 @@ export const updateAssignedAgents = async (supervisorId: string, agentIds: strin
   await supervisor.save();
 
   return sanitizeUser(supervisor);
+};
+
+// Grants (or revokes) a worker's permission to watch other workers' screens.
+// Only agent accounts can be granted, and only agent accounts can be watched:
+// the grant never changes the watcher's role or any other permission.
+export const updateScreenMonitorAccess = async (
+  userId: string,
+  access: boolean,
+  agentIds: string[]
+) => {
+  if (!mongoose.Types.ObjectId.isValid(userId)) {
+    throw new Error("Invalid user");
+  }
+
+  const user = await User.findById(userId).select(
+    "_id name role screenMonitorAccess monitorableAgentIds"
+  );
+  if (!user) {
+    throw new Error("User not found");
+  }
+  if (user.role !== "agent") {
+    throw new Error("Only agent accounts can be granted screen monitoring access");
+  }
+
+  const uniqueAgentIds = [...new Set((agentIds || []).map(String))].filter(
+    (id) => mongoose.Types.ObjectId.isValid(id) && id !== String(user._id)
+  );
+  const agents = await User.find({ _id: { $in: uniqueAgentIds }, role: "agent" }).select("_id");
+
+  user.monitorableAgentIds = agents.map((agent) => agent._id);
+  user.screenMonitorAccess = Boolean(access);
+  await user.save();
+
+  return sanitizeUser(user);
 };
 
 export const updateUserMonitorId = async (userId: string, monitorId?: string) => {
@@ -281,6 +315,15 @@ export const deleteUserAccount = async (currentUserId: string, targetUserId: str
     }),
     ChatConversation.deleteMany({ _id: { $in: conversationIds } }),
   ]);
+
+  // Drop the account from every allocation and monitor grant so a deleted
+  // worker does not linger in a hiring manager's or a granted worker's list.
+  await User.updateMany(
+    {
+      $or: [{ assignedAgentIds: targetObjectId }, { monitorableAgentIds: targetObjectId }],
+    },
+    { $pull: { assignedAgentIds: targetObjectId, monitorableAgentIds: targetObjectId } }
+  );
 
   await User.findByIdAndDelete(targetUserId);
 

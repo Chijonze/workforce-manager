@@ -13,6 +13,7 @@ import {
   verifyMfa,
   verifyReturn,
   updateProfile,
+  updateMonitorAccess,
   updateMonitorId,
 } from "./auth.controller";
 import { protect, requireAdmin, requireNonSupervisor } from "../../middleware/auth.middleware";
@@ -32,6 +33,7 @@ router.get("/users", protect, requireAdmin, listUsers);
 router.put("/users/:userId/approve", protect, requireAdmin, approveUser);
 router.put("/users/:userId/assigned-agents", protect, requireAdmin, assignAgents);
 router.put("/users/:userId/monitor-id", protect, requireAdmin, updateMonitorId);
+router.put("/users/:userId/screen-monitor-access", protect, requireAdmin, updateMonitorAccess);
 router.delete("/users/:userId", protect, requireAdmin, deleteUser);
 
 // 🧪 TEST PROTECTED ROUTE

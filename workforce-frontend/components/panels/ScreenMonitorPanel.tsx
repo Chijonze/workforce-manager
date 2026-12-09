@@ -96,6 +96,7 @@ export default function ScreenMonitorPanel({
   onStop,
   selectedEmployeeId,
   status,
+  subtitle,
 }: {
   canvasRef: React.RefObject<HTMLCanvasElement>;
   employees: ScreenMonitorEmployee[];
@@ -103,6 +104,7 @@ export default function ScreenMonitorPanel({
   isSwitching: boolean;
   selectedEmployeeId: string;
   status: string;
+  subtitle?: string;
   onChangeEmployee: (employeeId: string) => void;
   onStart: () => void;
   onStop: () => void;
@@ -257,7 +259,9 @@ export default function ScreenMonitorPanel({
           <Monitor size={20} />
           <div>
             <h2>Live Screen Monitor</h2>
-            <p className="panel-subtitle">On-demand live view of an agent&apos;s screen</p>
+            <p className="panel-subtitle">
+              {subtitle || "On-demand live view of an agent's screen"}
+            </p>
           </div>
         </div>
         <div className="screen-monitor-header-actions">

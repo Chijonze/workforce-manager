@@ -21,7 +21,9 @@ type ScreenClient = {
   socket: WebSocket;
   isAlive: boolean;
   authUserId?: string;
-  authRole?: "admin" | "supervisor";
+  // "agent" means a worker an admin granted screen monitoring access to; the
+  // grant scopes them to their own watch list, exactly like a hiring manager.
+  authRole?: "admin" | "supervisor" | "agent";
   assignedEmployees?: MonitorEmployee[];
   watchingId?: string;
   allowedEmployeeIds?: Set<string> | null;
@@ -202,17 +204,53 @@ function findEmployeeForAgent(agent: any) {
   );
 }
 
-async function findAssignedAgentForTarget(admin: ScreenClient, targetId: string) {
-  if (admin.authRole !== "supervisor" || !admin.authUserId) return null;
+type WatchScopeRole = "supervisor" | "agent";
 
+const WATCH_SCOPE_FIELD: Record<WatchScopeRole, "assignedAgentIds" | "monitorableAgentIds"> = {
+  supervisor: "assignedAgentIds",
+  agent: "monitorableAgentIds",
+};
+
+function isScopedWatcher(admin: ScreenClient): admin is ScreenClient & {
+  authRole: WatchScopeRole;
+  authUserId: string;
+} {
+  return (
+    (admin.authRole === "supervisor" || admin.authRole === "agent") &&
+    Boolean(admin.authUserId)
+  );
+}
+
+// The workers a scoped watcher may stream. Hiring managers are scoped by the
+// agents assigned to them; a granted worker is scoped by the workers an admin
+// ticked for them. `granted` is false only when an agent's permission has
+// been removed, which is different from having no workers yet.
+async function loadWatchScope(admin: ScreenClient): Promise<{ agents: any[]; granted: boolean }> {
+  const role = admin.authRole === "supervisor" || admin.authRole === "agent" ? admin.authRole : null;
+  if (!role || !admin.authUserId) return { agents: [], granted: false };
+
+  const field = WATCH_SCOPE_FIELD[role];
   const user = await User.findById(admin.authUserId)
-    .select("assignedAgentIds")
-    .populate("assignedAgentIds", "_id name email monitorId")
+    .select(role === "agent" ? `screenMonitorAccess ${field}` : field)
+    .populate(field, "_id name email monitorId")
     .lean();
 
+  const granted = role === "agent" ? Boolean((user as any)?.screenMonitorAccess) : Boolean(user);
+  const populated = (granted ? ((user as any)?.[field] || []) : []) as any[];
+
+  return {
+    granted,
+    agents: populated.filter((agent) => Boolean(agent && agent._id)),
+  };
+}
+
+async function findScopedAgentForTarget(admin: ScreenClient, targetId: string) {
+  if (!isScopedWatcher(admin)) return null;
+
+  const { agents } = await loadWatchScope(admin);
   const targetAliases = getMonitorAliases(targetId, true);
 
-  return ((user?.assignedAgentIds || []) as any[]).find((agent) => {
+  return agents.find((agent) => {
     const agentId = String(agent?._id || "");
 
     return (
@@ -220,6 +258,20 @@ async function findAssignedAgentForTarget(admin: ScreenClient, targetId: string)
       targetAliases.some((alias) => getAgentMonitorIds(agent).includes(alias))
     );
   }) || null;
+}
+
+// Drops a scoped watcher's live view and says why. The worker's desktop agent
+// is told to stop capturing so a revoked view cannot keep a screen busy.
+function revokeWatchedStream(
+  admin: ScreenClient,
+  event: "employee_unavailable" | "access_revoked"
+) {
+  const revokedId = admin.watchingId;
+  if (!revokedId) return;
+
+  stopWatchedEmployeeStream(admin);
+  admin.watchingId = undefined;
+  sendJson(admin.socket, { type: "stream", event, id: revokedId });
 }
 
 function findActiveMonitorId(monitorIds: string[]) {
@@ -350,16 +402,28 @@ async function getCachedAgentActivity(): Promise<Map<string, EmployeeActivity>> 
 async function refreshAllowedEmployeeIds(admin: ScreenClient) {
   if (admin.type !== "admin") return;
 
-  const supervisorScope = admin.authRole === "supervisor" && Boolean(admin.authUserId);
+  const scoped = isScopedWatcher(admin);
 
   let agents: any[] = [];
-  if (supervisorScope) {
-    const user = await User.findById(admin.authUserId)
-      .select("assignedAgentIds")
-      .populate("assignedAgentIds", "_id name email monitorId")
-      .lean();
+  if (scoped) {
+    const scope = await loadWatchScope(admin);
 
-    agents = (user?.assignedAgentIds || []) as any[];
+    if (admin.authRole === "agent" && !scope.granted) {
+      // The admin took the grant away while this worker was watching: drop the
+      // stream, empty the picker, and close the socket in one step.
+      admin.allowedEmployeeIds = new Set();
+      admin.assignedEmployees = [];
+      revokeWatchedStream(admin, "access_revoked");
+      sendJson(admin.socket, { type: "access", event: "revoked" });
+      try {
+        admin.socket.close(1000, "Screen monitoring access revoked");
+      } catch {
+        // The socket may already be closing; nothing left to clean up.
+      }
+      return;
+    }
+
+    agents = scope.agents;
     admin.allowedEmployeeIds = new Set(agents.flatMap((agent) => getAgentMonitorIds(agent)));
   } else {
     // Admins (including key-authed consoles) monitor the whole workforce.
@@ -386,22 +450,35 @@ async function refreshAllowedEmployeeIds(admin: ScreenClient) {
     })
     .sort((a, b) => a.name.localeCompare(b.name));
 
-  // Only supervisor-scoped watchers can have a target revoked by assignment
-  // changes; admins keep full visibility regardless of this snapshot.
+  // Only scoped watchers can have a target revoked by assignment changes;
+  // admins keep full visibility regardless of this snapshot.
   if (
-    supervisorScope &&
+    scoped &&
     admin.watchingId &&
     !getMonitorAliases(admin.watchingId, true).some((alias) =>
       Boolean(admin.allowedEmployeeIds?.has(alias))
     )
   ) {
-    const revokedId = admin.watchingId;
-    admin.watchingId = undefined;
-    sendJson(admin.socket, {
-      type: "stream",
-      event: "employee_unavailable",
-      id: revokedId,
-    });
+    // A granted worker owning the stream is told the access changed so the
+    // viewer tears down at once instead of waiting for frames that stop.
+    revokeWatchedStream(
+      admin,
+      admin.authRole === "agent" ? "access_revoked" : "employee_unavailable"
+    );
+  }
+}
+
+// The admin API calls this after a grant changes so a socket that is already
+// open re-reads its scope immediately (and is cut off if the grant is gone).
+export function refreshScreenMonitorAccess(userId: string) {
+  for (const admin of admins) {
+    if (admin.authUserId !== userId) continue;
+
+    // Tell the dashboard its permissions moved so the navigation updates
+    // without waiting for a page reload; the presence refresh below then
+    // re-scopes (and, on a revoke, closes) the socket.
+    sendJson(admin.socket, { type: "access", event: "updated" });
+    void sendPresence(admin);
   }
 }
 
@@ -472,22 +549,37 @@ async function getMonitorAuth(token: string | null) {
     };
 
     const user = await User.findById(decoded.userId)
-      .select("role assignedAgentIds")
+      .select("role assignedAgentIds screenMonitorAccess monitorableAgentIds")
       .populate("assignedAgentIds", "_id name email monitorId")
+      .populate("monitorableAgentIds", "_id name email monitorId")
       .lean();
-    if (!user || (user.role !== "admin" && user.role !== "supervisor")) return null;
-    if (user.role !== "supervisor" && decoded.mfaVerified === false) return null;
+    if (!user) return null;
 
     if (user.role === "admin") {
+      if (decoded.mfaVerified === false) return null;
       return { role: user.role, userId: String(decoded.userId), allowedEmployeeIds: null };
     }
 
+    if (user.role === "supervisor") {
+      const allowedEmployeeIds = new Set(
+        ((user.assignedAgentIds || []) as any[])
+          .filter(Boolean)
+          .flatMap((agent) => getAgentMonitorIds(agent))
+      );
+      return { role: user.role, userId: String(decoded.userId), allowedEmployeeIds };
+    }
+
+    // A granted worker may watch the workers an admin ticked for them and
+    // nothing else; the grant is re-checked on every connection.
+    if (user.role !== "agent" || !user.screenMonitorAccess) return null;
+    if (decoded.mfaVerified === false) return null;
+
     const allowedEmployeeIds = new Set(
-      ((user.assignedAgentIds || []) as any[]).flatMap((agent) =>
-        getAgentMonitorIds(agent)
-      )
+      ((user.monitorableAgentIds || []) as any[])
+        .filter(Boolean)
+        .flatMap((agent) => getAgentMonitorIds(agent))
     );
-    return { role: user.role, userId: String(decoded.userId), allowedEmployeeIds };
+    return { role: "agent" as const, userId: String(decoded.userId), allowedEmployeeIds };
   } catch {
     return null;
   }
@@ -770,7 +862,7 @@ export function attachScreenMonitorServer(server: http.Server) {
         if (message?.action === "START_STREAM") {
           await refreshAllowedEmployeeIds(client);
 
-          const assignedAgent = await findAssignedAgentForTarget(client, targetId);
+          const assignedAgent = await findScopedAgentForTarget(client, targetId);
           const employee = assignedAgent
             ? findEmployeeForAgent(assignedAgent)
             : findEmployeeByMonitorId(targetId);
