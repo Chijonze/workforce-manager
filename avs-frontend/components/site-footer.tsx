@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { Mail, MessageCircle, Phone } from "lucide-react";
+import { SocialLinks } from "@/components/social-links";
 import { footerColumns, site } from "@/lib/site-content";
 
 export function SiteFooter() {
@@ -33,6 +34,10 @@ export function SiteFooter() {
               <MessageCircle size={16} className="text-brand-green" />
               Chat on WhatsApp
             </a>
+          </div>
+          <div className="mt-7 border-t border-white/10 pt-6">
+            <p className="text-xs font-bold uppercase tracking-[0.2em] text-brand-green">Follow us</p>
+            <SocialLinks variant="icons" dark className="mt-3" />
           </div>
         </div>
 

@@ -6,6 +6,7 @@ import { PageFrame } from "@/components/page-frame";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ChatButton } from "@/components/chat-button";
+import { SocialLinks } from "@/components/social-links";
 import { site } from "@/lib/site-content";
 
 export const metadata: Metadata = {
@@ -70,6 +71,22 @@ export default function ContactPage() {
               Chat Us on WhatsApp
             </a>
           </Button>
+        </div>
+      </section>
+
+      <section className="section-shell pb-20">
+        <div className="overflow-hidden rounded-[2rem] border border-slate-200 bg-cloud p-8 md:p-12">
+          <div className="mx-auto max-w-2xl text-center">
+            <span className="text-sm font-bold uppercase tracking-[0.24em] text-brand-blue">Follow Us</span>
+            <h2 className="mt-3 font-heading text-3xl font-extrabold tracking-tight text-navy text-balance md:text-4xl">
+              Stay Connected On Social
+            </h2>
+            <p className="mt-4 text-base leading-7 text-slate-600">
+              Follow along for delegation tips, hiring playbooks, and behind-the-scenes updates —
+              or message us directly on any platform.
+            </p>
+          </div>
+          <SocialLinks variant="pills" className="mx-auto mt-8 max-w-3xl" />
         </div>
       </section>
     </PageFrame>

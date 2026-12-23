@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  Facebook,
   FileSearch,
   FileText,
   Handshake,
@@ -25,9 +26,12 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
+  Star,
   UsersRound,
   Workflow,
 } from "lucide-react";
+
+import type { LucideIcon } from "lucide-react";
 
 export const site = {
   name: "Advanced Virtual Solutions",
@@ -43,6 +47,42 @@ export const site = {
   hours: "UK/EU business hours, Monday to Friday",
   tagline: "Dedicated virtual assistants for founders, agencies, coaches, eCommerce brands, and growing teams.",
 };
+
+export type SocialLink = {
+  label: string;
+  handle: string;
+  href: string;
+  icon: LucideIcon;
+  /** Classes for the Linktree-style branded button (background + hover). */
+  pillClass: string;
+  /** Hover accent for compact circular icon buttons. */
+  iconHoverClass: string;
+};
+
+/**
+ * External profile links shown across the site (footer, header menu,
+ * homepage CTA and contact page). Facebook and the Google review link are the
+ * live profiles; both can still be overridden with the NEXT_PUBLIC_*
+ * environment variables in .env.local.
+ */
+export const socialLinks: SocialLink[] = [
+  {
+    label: "Facebook",
+    handle: "Advanced Virtual Solutions",
+    href: process.env.NEXT_PUBLIC_FACEBOOK_URL || "https://www.facebook.com/share/1BMZc2dsCF/",
+    icon: Facebook,
+    pillClass: "bg-[#1877F2] hover:bg-[#166FE5]",
+    iconHoverClass: "hover:border-[#1877F2] hover:bg-[#1877F2] hover:text-white",
+  },
+  {
+    label: "Google Reviews",
+    handle: "Leave us a review",
+    href: process.env.NEXT_PUBLIC_GOOGLE_REVIEW_URL || "https://g.page/r/CVyjgDO-hzQMEBI/review",
+    icon: Star,
+    pillClass: "bg-[#4285F4] hover:bg-[#3B78E7]",
+    iconHoverClass: "hover:border-[#4285F4] hover:bg-[#4285F4] hover:text-white",
+  },
+];
 
 export const navigation = [
   { label: "Home", href: "/" },

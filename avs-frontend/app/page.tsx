@@ -12,6 +12,7 @@ import { MotionSection } from "@/components/motion-section";
 import { SectionHeading } from "@/components/section-heading";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteHeader } from "@/components/site-header";
+import { SocialLinks } from "@/components/social-links";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -516,6 +517,12 @@ export default function HomePage() {
                     Chat On WhatsApp
                   </Link>
                 </Button>
+              </div>
+              <div className="mt-10 flex flex-col items-center gap-3 border-t border-white/10 pt-8">
+                <span className="text-xs font-bold uppercase tracking-[0.24em] text-slate-400">
+                  Follow us on social
+                </span>
+                <SocialLinks variant="icons" dark />
               </div>
             </div>
           </div>

@@ -7,6 +7,7 @@ import { ArrowRight, Menu, X } from "lucide-react";
 import { AnnouncementBar } from "@/components/announcement-bar";
 import { AssistantChatIcon } from "@/components/assistant-chat-icon";
 import { useAssistant } from "@/components/assistant-provider";
+import { SocialLinks } from "@/components/social-links";
 import { navigation, site } from "@/lib/site-content";
 
 const assistantButtonClass =
@@ -126,6 +127,10 @@ export function SiteHeader() {
                 Book Free Consultation
                 <ArrowRight size={16} aria-hidden="true" />
               </a>
+            </div>
+            <div className="section-shell flex items-center justify-between gap-3 border-t border-slate-100 py-4">
+              <span className="text-xs font-bold uppercase tracking-[0.2em] text-slate-400">Follow us</span>
+              <SocialLinks variant="icons" />
             </div>
           </div>
         )}
