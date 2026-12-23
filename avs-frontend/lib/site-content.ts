@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
-  Facebook,
   FileSearch,
   FileText,
   Handshake,
@@ -26,12 +25,12 @@ import {
   ShieldCheck,
   ShoppingBag,
   Sparkles,
-  Star,
   UsersRound,
   Workflow,
 } from "lucide-react";
 
-import type { LucideIcon } from "lucide-react";
+import type { ComponentType } from "react";
+import { FacebookGlyph, GoogleLogo } from "@/components/brand-icons";
 
 export const site = {
   name: "Advanced Virtual Solutions",
@@ -48,15 +47,19 @@ export const site = {
   tagline: "Dedicated virtual assistants for founders, agencies, coaches, eCommerce brands, and growing teams.",
 };
 
+export type SocialIcon = ComponentType<{ size?: number; className?: string }>;
+
 export type SocialLink = {
   label: string;
   handle: string;
   href: string;
-  icon: LucideIcon;
+  icon: SocialIcon;
+  /** Number of stars shown in front of the icon (Google reviews uses 5). */
+  stars?: number;
   /** Classes for the Linktree-style branded button (background + hover). */
   pillClass: string;
-  /** Hover accent for compact circular icon buttons. */
-  iconHoverClass: string;
+  /** Classes for the compact icon button (background, border, hover). */
+  iconButtonClass: string;
 };
 
 /**
@@ -70,17 +73,19 @@ export const socialLinks: SocialLink[] = [
     label: "Facebook",
     handle: "Advanced Virtual Solutions",
     href: process.env.NEXT_PUBLIC_FACEBOOK_URL || "https://www.facebook.com/share/1BMZc2dsCF/",
-    icon: Facebook,
+    icon: FacebookGlyph,
     pillClass: "bg-[#1877F2] hover:bg-[#166FE5]",
-    iconHoverClass: "hover:border-[#1877F2] hover:bg-[#1877F2] hover:text-white",
+    iconButtonClass:
+      "border-[#1877F2] bg-[#1877F2] text-white shadow-[0_10px_28px_rgba(24,119,242,0.35)] hover:border-[#166FE5] hover:bg-[#166FE5] hover:text-white",
   },
   {
     label: "Google Reviews",
     handle: "Leave us a review",
     href: process.env.NEXT_PUBLIC_GOOGLE_REVIEW_URL || "https://g.page/r/CVyjgDO-hzQMEBI/review",
-    icon: Star,
+    icon: GoogleLogo,
+    stars: 5,
     pillClass: "bg-[#4285F4] hover:bg-[#3B78E7]",
-    iconHoverClass: "hover:border-[#4285F4] hover:bg-[#4285F4] hover:text-white",
+    iconButtonClass: "border-slate-200 bg-white shadow-card hover:border-[#4285F4]/50 hover:bg-blue-50",
   },
 ];
 
